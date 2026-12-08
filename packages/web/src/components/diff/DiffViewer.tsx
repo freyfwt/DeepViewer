@@ -189,8 +189,22 @@ export function DiffViewer({ file, layout, activeAnchor, remoteComments, onLineS
   }
 
   return (
-    <div className="overflow-hidden rounded-md border border-[#1e2536] bg-[#0d1119]">
+    <div className="overflow-x-auto rounded-md border border-[#1e2536] bg-[#0d1119]">
       <table className="mono w-full table-fixed border-collapse text-[12.5px] leading-[1.55]">
+        {layout === 'split' ? (
+          <colgroup>
+            <col style={{ width: '44px' }} />
+            <col />
+            <col style={{ width: '44px' }} />
+            <col />
+          </colgroup>
+        ) : (
+          <colgroup>
+            <col style={{ width: '48px' }} />
+            <col style={{ width: '48px' }} />
+            <col />
+          </colgroup>
+        )}
         <tbody>
           {file.hunks.map((hunk) => (
             <HunkRows
@@ -274,20 +288,20 @@ function HunkRows({ hunk, layout, file, isAnchorActive, onLineClick, onCodeLineC
               {row.left?.oldLine ?? ''}
             </td>
             <td
-              className={`w-1/2 break-all px-2 ${row.left?.type === 'delete' ? 'bg-red-500/10' : row.left ? 'bg-transparent' : 'bg-[#131824]'} ${row.left && isAnchorActive(row.left) ? 'border-l-2 border-[#f0b429]' : ''}`}
+              className={`break-words whitespace-pre-wrap px-2 ${row.left?.type === 'delete' ? 'bg-red-500/10' : row.left ? 'bg-transparent' : 'bg-[#131824]'} ${row.left && isAnchorActive(row.left) ? 'border-l-2 border-[#f0b429]' : ''}`}
               onClick={() => row.left?.oldLine && onCodeLineClick?.('LEFT', row.left.oldLine)}
             >
               {row.left ? <CodeSpan tokens={row.leftIdx !== undefined ? tokens[row.leftIdx] : undefined} fallback={row.left.content} /> : ' '}
             </td>
             <td
               onClick={(e) => row.right?.newLine && onLineClick('RIGHT', row.right.newLine, e.shiftKey)}
-              className="w-10 cursor-pointer select-none border-l border-r border-[#1e2536] bg-[#0f1420] px-1 text-right text-[11px] text-slate-600 hover:text-[#8db2ff]"
+              className="w-11 cursor-pointer select-none border-l border-r border-[#1e2536] bg-[#0f1420] px-1.5 text-right text-[11px] text-slate-600 hover:text-[#8db2ff]"
               title="单击选行，Shift+单击选区间"
             >
               {row.right?.newLine ?? ''}
             </td>
             <td
-              className={`w-1/2 break-all px-2 ${row.right?.type === 'add' ? 'bg-emerald-500/10' : row.right ? 'bg-transparent' : 'bg-[#131824]'} ${row.right && isAnchorActive(row.right) ? 'border-l-2 border-[#f0b429]' : ''}`}
+              className={`break-words whitespace-pre-wrap px-2 ${row.right?.type === 'add' ? 'bg-emerald-500/10' : row.right ? 'bg-transparent' : 'bg-[#131824]'} ${row.right && isAnchorActive(row.right) ? 'border-l-2 border-[#f0b429]' : ''}`}
               onClick={() => row.right?.newLine && onCodeLineClick?.('RIGHT', row.right.newLine)}
             >
               {row.right ? <CodeSpan tokens={row.rightIdx !== undefined ? tokens[row.rightIdx] : undefined} fallback={row.right.content} /> : ' '}
@@ -302,7 +316,7 @@ function HunkRows({ hunk, layout, file, isAnchorActive, onLineClick, onCodeLineC
   return (
     <>
       <tr>
-        <td colSpan={4} className="border-y border-[#1e2536] bg-[#131a28] px-3 py-1 text-[11px] text-slate-500">
+        <td colSpan={3} className="border-y border-[#1e2536] bg-[#131a28] px-3 py-1 text-[11px] text-slate-500">
           {hunk.header}
         </td>
       </tr>
@@ -400,10 +414,10 @@ function LineRow({
           )}
         </td>
         <td
-          className="cursor-pointer break-all whitespace-pre-wrap px-2"
+          className="cursor-pointer break-words whitespace-pre-wrap px-2.5"
           onClick={() => codeLineNo !== null && onCodeLineClick?.(codeSide, codeLineNo)}
         >
-          <span className="select-none text-slate-600">{prefix}</span>
+          <span className="mr-1.5 inline-block w-3 select-none text-slate-500">{prefix}</span>
           <CodeSpan tokens={tokens} fallback={line.content} />
         </td>
       </tr>

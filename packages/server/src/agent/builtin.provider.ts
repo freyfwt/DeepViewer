@@ -1,6 +1,8 @@
+import type { LlmProtocol } from '@deepviewer/shared';
 import { AppError } from '../errors.js';
 import { createAnthropicClient } from './llm-clients/anthropic.client.js';
 import { createOpenAiClient } from './llm-clients/openai.client.js';
+import { createOpenAiResponsesClient } from './llm-clients/openai-responses.client.js';
 import { llmFormatError, parseWithSchema } from './json-repair.js';
 import type {
   AgentInternalEvent,
@@ -12,8 +14,10 @@ import type {
   StructuredLoopOptions,
 } from './types.js';
 
-export function createLlmClientFor(protocol: 'openai' | 'anthropic'): LlmClient {
-  return protocol === 'anthropic' ? createAnthropicClient() : createOpenAiClient();
+export function createLlmClientFor(protocol: LlmProtocol): LlmClient {
+  if (protocol === 'anthropic') return createAnthropicClient();
+  if (protocol === 'openai_responses') return createOpenAiResponsesClient();
+  return createOpenAiClient();
 }
 
 function assertNotAborted(signal: AbortSignal): void {

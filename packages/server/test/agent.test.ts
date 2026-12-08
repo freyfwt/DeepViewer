@@ -372,3 +372,41 @@ describe('anthropic consecutive user merge', () => {
     expect(mergedContent.map((b) => b.type)).toEqual(['tool_result', 'text']);
   });
 });
+
+describe('openai responses client', () => {
+  it('maps system/tool/assistant messages into Responses API instructions + input', async () => {
+    const mod = await import('../src/agent/llm-clients/openai-responses.client.js');
+    const mapped = mod.toResponsesInput([
+      { role: 'system', content: 'be strict' },
+      { role: 'user', content: 'check auth.ts' },
+      {
+        role: 'assistant',
+        content: '',
+        toolCalls: [{ id: 'call_1', name: 'read_file', argumentsJson: '{"path":"auth.ts"}' }],
+      },
+      { role: 'tool', content: 'L1: ok', toolCallId: 'call_1' },
+    ]);
+    expect(mapped.instructions).toBe('be strict');
+    expect(mapped.input).toEqual([
+      { type: 'message', role: 'user', content: 'check auth.ts' },
+      { type: 'function_call', call_id: 'call_1', name: 'read_file', arguments: '{"path":"auth.ts"}' },
+      { type: 'function_call_output', call_id: 'call_1', output: 'L1: ok' },
+    ]);
+  });
+
+  it('parses text and function_call items from Responses API body', async () => {
+    const mod = await import('../src/agent/llm-clients/openai-responses.client.js');
+    const parsed = mod.fromResponsesBody({
+      output: [
+        { type: 'message', content: [{ type: 'output_text', text: 'hello ' }] },
+        { type: 'function_call', call_id: 'fc_1', name: 'search_code', arguments: '{"query":"x"}' },
+      ],
+      usage: { input_tokens: 120, output_tokens: 45 },
+    });
+    expect(parsed.content).toBe('hello ');
+    expect(parsed.toolCalls).toEqual([
+      { id: 'fc_1', name: 'search_code', argumentsJson: '{"query":"x"}' },
+    ]);
+    expect(parsed.usage).toEqual({ inputTokens: 120, outputTokens: 45 });
+  });
+});

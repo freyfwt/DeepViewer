@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { SummaryLangSchema } from '@deepviewer/shared';
 import type { DiffFile, ExplanationBlock, FileExplanation, SseEvent } from '@deepviewer/shared';
 import { getSettings } from '../db/repositories/settings.repo.js';
-import { resolveProviderWithKey } from '../db/repositories/providers.repo.js';
+import { listProviders, resolveProviderWithKey } from '../db/repositories/providers.repo.js';
 import { getRepo } from '../db/repositories/repos.repo.js';
 import {
   requirePrByNumber,
@@ -87,7 +87,7 @@ function resolveProvider(
   providerId: string | undefined,
   defaultId: string | null,
 ): ResolvedProviderConfig {
-  const id = providerId ?? defaultId;
+  const id = providerId ?? defaultId ?? listProviders()[0]?.id ?? null;
   if (!id) {
     throw new AppError(
       400,

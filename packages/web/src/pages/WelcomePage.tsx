@@ -35,7 +35,7 @@ export function WelcomePage() {
       done: (providersQuery.data?.length ?? 0) > 0,
       icon: Bot,
       title: '添加 AI 模型 Provider',
-      desc: '配置 OpenAI / Anthropic / 兼容网关的 Base URL、API Key 与模型',
+      desc: '配置 OpenAI Chat Completions / OpenAI Responses / Anthropic Messages 接口地址与密钥',
       to: '/settings?tab=providers',
     },
   ];

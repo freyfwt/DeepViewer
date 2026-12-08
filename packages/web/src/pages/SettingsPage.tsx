@@ -20,6 +20,7 @@ import {
 import type {
   AppSettings,
   AgentProviderConfig,
+  LlmProtocol,
   UpsertProviderInput,
   UpdateSettingsInput,
 } from '@deepviewer/shared';
@@ -524,6 +525,12 @@ function CacheTab({ onToast }: { onToast: ToastFn }) {
 
 // ---------- Tab 3: AI 模型与 Agent ----------
 
+const PROTOCOL_LABELS: Record<LlmProtocol, { option: string; badge: string }> = {
+  openai: { option: 'OpenAI Chat Completions (/chat/completions)', badge: 'Chat Completions' },
+  openai_responses: { option: 'OpenAI Responses (/responses)', badge: 'Responses API' },
+  anthropic: { option: 'Anthropic Messages (/v1/messages)', badge: 'Anthropic Messages' },
+};
+
 function ProvidersTab({ onToast }: { onToast: ToastFn }) {
   const queryClient = useQueryClient();
   const settingsQuery = useQuery({ queryKey: qk.settings, queryFn: () => api<AppSettings>('/api/settings') });
@@ -627,8 +634,8 @@ function ProvidersTab({ onToast }: { onToast: ToastFn }) {
               <div className="min-w-0">
                 <p className="flex items-center gap-2 text-sm text-slate-200">
                   {p.name}
-                  <span className="rounded bg-[#1f2b45] px-1.5 py-0.5 text-[11px] uppercase text-[#8db2ff]">
-                    {p.protocol}
+                  <span className="rounded bg-[#1f2b45] px-1.5 py-0.5 text-[11px] text-[#8db2ff]">
+                    {PROTOCOL_LABELS[p.protocol]?.badge ?? p.protocol}
                   </span>
                   {!p.hasApiKey && <span className="text-[11px] text-amber-400">未配置 Key</span>}
                 </p>
@@ -709,7 +716,7 @@ function ProviderEditorModal({ provider, onClose }: { provider: AgentProviderCon
     mutationFn: async () => {
       const payload: Partial<UpsertProviderInput> = {
         name: form.name,
-        protocol: form.protocol as 'openai' | 'anthropic',
+        protocol: form.protocol as LlmProtocol,
         baseUrl: form.baseUrl,
         model: form.model,
         temperature: form.temperature,
@@ -724,6 +731,7 @@ function ProviderEditorModal({ provider, onClose }: { provider: AgentProviderCon
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: qk.providers });
+      void queryClient.invalidateQueries({ queryKey: qk.settings });
       onClose();
     },
     onError: (err: Error) => setError(err.message),
@@ -750,11 +758,12 @@ function ProviderEditorModal({ provider, onClose }: { provider: AgentProviderCon
               协议
               <select
                 value={form.protocol}
-                onChange={(e) => setForm({ ...form, protocol: e.target.value as 'openai' | 'anthropic' })}
+                onChange={(e) => setForm({ ...form, protocol: e.target.value as LlmProtocol })}
                 className="mt-1 w-full rounded-md border border-[#2a3247] bg-[#0f1420] px-2 py-2 text-sm text-slate-200"
               >
-                <option value="openai">OpenAI 兼容</option>
-                <option value="anthropic">Anthropic</option>
+                <option value="openai">{PROTOCOL_LABELS.openai.option}</option>
+                <option value="openai_responses">{PROTOCOL_LABELS.openai_responses.option}</option>
+                <option value="anthropic">{PROTOCOL_LABELS.anthropic.option}</option>
               </select>
             </label>
           </div>

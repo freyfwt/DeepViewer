@@ -78,7 +78,21 @@ export async function runPrSummaryTask(
   const diffOverview = renderDiffOverview(input);
   const system = `${customPrompt}
 
-语言指令：${LANG_INSTRUCTIONS[lang]}`;
+语言指令：${LANG_INSTRUCTIONS[lang]}
+
+严格输出以下 JSON Schema（字段名不得更改，仅输出纯 JSON）：
+{
+  "motivation": "string（Markdown，高度概括 PR 动机）",
+  "keyChanges": ["string（每条 1-2 句概括一个核心修改点）"],
+  "impact": "string（潜在影响范围、兼容性或需重点关注的风险）",
+  "readingOrder": [
+    {
+      "filePath": "string（必须取自变更文件清单中的路径）",
+      "category": "core | adapter | config | test | docs",
+      "reason": "string（一句话阅读理由）"
+    }
+  ]
+}`;
   const fileSummaries = ctx.diffFiles
     .filter((f) => !f.isIgnored)
     .map(

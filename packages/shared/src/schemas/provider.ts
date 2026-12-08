@@ -7,7 +7,7 @@ export const AgentProviderKindSchema = z.enum([
 ]);
 export type AgentProviderKind = z.infer<typeof AgentProviderKindSchema>;
 
-export const LlmProtocolSchema = z.enum(['openai', 'anthropic']);
+export const LlmProtocolSchema = z.enum(['openai', 'openai_responses', 'anthropic']);
 export type LlmProtocol = z.infer<typeof LlmProtocolSchema>;
 
 export const AgentProviderConfigSchema = z.object({

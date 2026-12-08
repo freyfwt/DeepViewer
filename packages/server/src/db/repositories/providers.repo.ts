@@ -6,7 +6,7 @@ import { getDb } from '../client.js';
 import { agentProviders } from '../schema.js';
 import { encryptSecret, decryptSecret } from '../crypto.js';
 import { notFoundError } from '../../errors.js';
-import { clearDefaultProvider } from './settings.repo.js';
+import { clearDefaultProvider, getSettings, updateSettings } from './settings.repo.js';
 
 interface ProviderRow {
   id: string;
@@ -105,6 +105,12 @@ export function createProvider(input: UpsertProviderInput & { apiKey: string }):
     .run();
   const config = getProviderConfig(id);
   if (!config) throw new Error('Failed to create provider');
+  // 若当前未设置默认导读/检视模型，自动将新建的 Provider 设为默认，避免配完模型仍提示未配置
+  const settings = getSettings();
+  const patch: { defaultExplainProviderId?: string; defaultReviewProviderId?: string } = {};
+  if (!settings.defaultExplainProviderId) patch.defaultExplainProviderId = id;
+  if (!settings.defaultReviewProviderId) patch.defaultReviewProviderId = id;
+  if (Object.keys(patch).length > 0) updateSettings(patch);
   return config;
 }
 

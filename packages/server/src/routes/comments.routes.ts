@@ -18,7 +18,7 @@ import {
   saveDraftSummary,
 } from '../db/repositories/comments.repo.js';
 import { getSettings } from '../db/repositories/settings.repo.js';
-import { resolveProviderWithKey } from '../db/repositories/providers.repo.js';
+import { listProviders, resolveProviderWithKey } from '../db/repositories/providers.repo.js';
 import { validateAndClampAnchor } from '../git/line-validator.js';
 import { computeMergeBase } from '../services/pr-sync.service.js';
 import { parseGitDiff } from '../git/diff-parser.js';
@@ -146,9 +146,8 @@ commentsRoutes.post('/api/comments/:id/discuss', async (c) => {
 
   return runSseTask(c, 'discuss', async ({ signal, emit, taskId }) => {
     const settings = getSettings();
-    const providerResolved = resolveProviderWithKey(
-      parsed.data.providerId ?? settings.defaultReviewProviderId ?? '',
-    );
+    const fallbackId = parsed.data.providerId ?? settings.defaultReviewProviderId ?? listProviders()[0]?.id ?? '';
+    const providerResolved = resolveProviderWithKey(fallbackId);
     if (!providerResolved) {
       throw new AppError(400, 'LLM_PROVIDER_NOT_CONFIGURED', '尚未配置检视/讨论模型');
     }
@@ -216,9 +215,8 @@ commentsRoutes.post('/api/prs/:repoId/:prNumber/summarize-review', async (c) => 
 
   return runSseTask(c, 'reviewSummary', async ({ signal, emit, taskId }) => {
     const settings = getSettings();
-    const providerResolved = resolveProviderWithKey(
-      parsed.data.providerId ?? settings.defaultReviewProviderId ?? '',
-    );
+    const fallbackId = parsed.data.providerId ?? settings.defaultReviewProviderId ?? listProviders()[0]?.id ?? '';
+    const providerResolved = resolveProviderWithKey(fallbackId);
     if (!providerResolved) {
       throw new AppError(400, 'LLM_PROVIDER_NOT_CONFIGURED', '尚未配置检视/讨论模型');
     }

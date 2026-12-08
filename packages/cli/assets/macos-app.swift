@@ -10,6 +10,7 @@ struct RuntimeInfo: Decodable {
     let pid: Int32
     let port: Int
     let url: String
+    let startedAt: String?
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDelegate, NSWindowDelegate {
@@ -173,13 +174,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         return ok
     }
 
-    private func readExistingHealthyURL() -> URL? {
+    private func isServerStale(info: RuntimeInfo, cfg: LauncherConfig) -> Bool {
+        guard let startedStr = info.startedAt else { return true }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let startedDate = iso.date(from: startedStr) ?? ISO8601DateFormatter().date(from: startedStr)
+        guard let started = startedDate else { return true }
+
+        let cliURL = URL(fileURLWithPath: cfg.cliEntry)
+        let serverAppURL = cliURL
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("server/dist/app.js")
+        for fileURL in [cliURL, serverAppURL] {
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+               let mtime = attrs[.modificationDate] as? Date,
+               mtime > started {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func shutdownExistingServer(info: RuntimeInfo) {
+        if let url = URL(string: "\(info.url)/api/shutdown") {
+            let sem = DispatchSemaphore(value: 0)
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.timeoutInterval = 1.5
+            URLSession.shared.dataTask(with: req) { _, _, _ in sem.signal() }.resume()
+            _ = sem.wait(timeout: .now() + 1.8)
+        }
+        let deadline = Date().addingTimeInterval(2.0)
+        while Date() < deadline {
+            if !probeHealth(urlStr: info.url) { return }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        kill(info.pid, SIGTERM)
+        Thread.sleep(forTimeInterval: 0.2)
+    }
+
+    private func readExistingRuntime() -> RuntimeInfo? {
         let runtimeFile = appSupportDir.appendingPathComponent("server.json")
         guard let data = try? Data(contentsOf: runtimeFile),
               let info = try? JSONDecoder().decode(RuntimeInfo.self, from: data),
               probeHealth(urlStr: info.url) else {
             return nil
         }
+        return info
+    }
+
+    private func readExistingHealthyURL() -> URL? {
+        guard let info = readExistingRuntime() else { return nil }
         return URL(string: info.url)
     }
 
@@ -187,17 +234,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
 
-            if let existing = self.readExistingHealthyURL() {
-                DispatchQueue.main.async {
-                    self.serverURL = existing
-                    self.webView.load(URLRequest(url: existing))
-                }
-                return
-            }
-
             guard let cfg = self.loadConfig() else {
                 self.showFatalError("缺少配置文件 Contents/Resources/config.json，请重新运行 pnpm install-app。")
                 return
+            }
+
+            if let existing = self.readExistingRuntime() {
+                if self.isServerStale(info: existing, cfg: cfg) {
+                    self.shutdownExistingServer(info: existing)
+                } else if let url = URL(string: existing.url) {
+                    DispatchQueue.main.async {
+                        self.serverURL = url
+                        self.webView.load(URLRequest(url: url))
+                    }
+                    return
+                }
             }
 
             let proc = Process()

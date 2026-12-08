@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router-dom';
 import {
   Database,
   Github,
@@ -12,6 +13,9 @@ import {
   RotateCcw,
   CheckCircle2,
   XCircle,
+  FolderOpen,
+  ShieldAlert,
+  Sparkles,
 } from 'lucide-react';
 import type {
   AppSettings,
@@ -24,10 +28,11 @@ import {
   DEFAULT_NON_BUSINESS_PATTERNS,
   DEFAULT_PROMPTS,
 } from '@deepviewer/shared';
-import { api, apiPost, apiPut, apiDelete } from '../lib/api.js';
+import { api, ApiError, apiPost, apiPut, apiDelete } from '../lib/api.js';
 import { qk } from '../lib/query-keys.js';
 
 type TabKey = 'github' | 'cache' | 'providers' | 'prompts';
+type ToastFn = (type: 'success' | 'error', text: string) => void;
 
 const TABS: Array<{ key: TabKey; label: string; icon: typeof Database }> = [
   { key: 'github', label: 'GitHub 认证', icon: Github },
@@ -37,16 +42,58 @@ const TABS: Array<{ key: TabKey; label: string; icon: typeof Database }> = [
 ];
 
 export function SettingsPage() {
-  const [tab, setTab] = useState<TabKey>('github');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialTab = searchParams.get('tab') as TabKey | null;
+  const validTab = TABS.some((t) => t.key === initialTab) ? initialTab! : 'github';
+  const [tab, setTab] = useState<TabKey>(validTab);
+  const [toast, setToast] = useState<{ id: number; type: 'success' | 'error'; text: string } | null>(null);
+
+  const showToast: ToastFn = (type, text) => {
+    setToast({ id: Date.now() + Math.random(), type, text });
+  };
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(null), 3200);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  useEffect(() => {
+    if (initialTab && TABS.some((t) => t.key === initialTab) && initialTab !== tab) {
+      setTab(initialTab);
+    }
+  }, [initialTab, tab]);
+
+  const selectTab = (next: TabKey) => {
+    setTab(next);
+    setSearchParams({ tab: next }, { replace: true });
+  };
   return (
-    <div className="h-full overflow-y-auto">
+    <div className="relative h-full overflow-y-auto">
+      {toast && (
+        <div
+          key={toast.id}
+          className={`fixed right-6 top-16 z-50 flex max-w-md items-center gap-2 rounded-lg border px-4 py-2.5 text-[13px] shadow-2xl ${
+            toast.type === 'success'
+              ? 'border-emerald-500/40 bg-[#10251c] text-emerald-300'
+              : 'border-red-500/40 bg-[#2a1216] text-red-300'
+          }`}
+        >
+          {toast.type === 'success' ? (
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+          ) : (
+            <XCircle className="h-4 w-4 shrink-0 text-red-400" />
+          )}
+          <span className="break-all">{toast.text}</span>
+        </div>
+      )}
       <div className="mx-auto max-w-3xl px-6 py-6">
         <h1 className="mb-4 text-lg font-semibold">设置</h1>
         <div className="mb-5 flex gap-1 border-b border-[#1e2536]">
           {TABS.map((t) => (
             <button
               key={t.key}
-              onClick={() => setTab(t.key)}
+              onClick={() => selectTab(t.key)}
               className={`flex items-center gap-1.5 border-b-2 px-3 py-2 text-[13px] ${
                 tab === t.key
                   ? 'border-[#3b62d9] text-white'
@@ -57,10 +104,10 @@ export function SettingsPage() {
             </button>
           ))}
         </div>
-        {tab === 'github' && <GithubTab />}
-        {tab === 'cache' && <CacheTab />}
-        {tab === 'providers' && <ProvidersTab />}
-        {tab === 'prompts' && <PromptsTab />}
+        {tab === 'github' && <GithubTab onToast={showToast} />}
+        {tab === 'cache' && <CacheTab onToast={showToast} />}
+        {tab === 'providers' && <ProvidersTab onToast={showToast} />}
+        {tab === 'prompts' && <PromptsTab onToast={showToast} />}
       </div>
     </div>
   );
@@ -78,7 +125,7 @@ function useSettingsMutation() {
 
 // ---------- Tab 1: GitHub 认证 ----------
 
-function GithubTab() {
+function GithubTab({ onToast }: { onToast: ToastFn }) {
   const queryClient = useQueryClient();
   const settingsQuery = useQuery({ queryKey: qk.settings, queryFn: () => api<AppSettings>('/api/settings') });
   const authQuery = useQuery({
@@ -93,7 +140,6 @@ function GithubTab() {
   });
   const save = useSettingsMutation();
   const [pat, setPat] = useState('');
-  const [message, setMessage] = useState<string | null>(null);
 
   const settings = settingsQuery.data;
   const auth = authQuery.data;
@@ -109,7 +155,9 @@ function GithubTab() {
         </p>
         <div className="flex gap-2">
           <button
-            onClick={() => void queryClient.refetchQueries({ queryKey: qk.authStatus })}
+            onClick={() =>
+              void queryClient.refetchQueries({ queryKey: qk.authStatus }).then(() => onToast('success', '已刷新 GitHub 连接状态'))
+            }
             className="rounded-md border border-[#2a3247] px-3 py-1.5 text-[13px] text-slate-300 hover:border-[#3d4a6b]"
           >
             重新检测
@@ -117,8 +165,16 @@ function GithubTab() {
           {auth?.ghCliAvailable && (
             <button
               onClick={() => {
-                save.mutate({ githubAuthMode: 'gh_cli' });
-                setMessage('已切换为复用本机 gh CLI 登录态');
+                save.mutate(
+                  { githubAuthMode: 'gh_cli' },
+                  {
+                    onSuccess: () => {
+                      void queryClient.invalidateQueries({ queryKey: qk.authStatus });
+                      onToast('success', '已切换为复用本机 gh CLI 登录态');
+                    },
+                    onError: (err) => onToast('error', `保存失败：${err.message}`),
+                  },
+                );
               }}
               className="rounded-md bg-[#1f2b45] px-3 py-1.5 text-[13px] text-[#8db2ff] hover:bg-[#26345a]"
             >
@@ -145,9 +201,15 @@ function GithubTab() {
             onClick={() => {
               save.mutate(
                 pat.trim() ? { githubPat: pat.trim(), githubAuthMode: 'pat' } : { githubAuthMode: 'pat' },
+                {
+                  onSuccess: () => {
+                    setPat('');
+                    void queryClient.invalidateQueries({ queryKey: qk.authStatus });
+                    onToast('success', 'GitHub PAT 认证配置已保存');
+                  },
+                  onError: (err) => onToast('error', `保存失败：${err.message}`),
+                },
               );
-              setPat('');
-              setMessage('已保存');
             }}
             disabled={save.isPending}
             className="rounded-md bg-[#3b62d9] px-4 py-1.5 text-sm text-white hover:bg-[#4a72e8] disabled:opacity-50"
@@ -157,15 +219,22 @@ function GithubTab() {
           {settings?.hasGithubPat && (
             <button
               onClick={() => {
-                save.mutate({ githubPat: '', githubAuthMode: 'none' });
-                setMessage('已清除 PAT');
+                save.mutate(
+                  { githubPat: '', githubAuthMode: 'none' },
+                  {
+                    onSuccess: () => {
+                      void queryClient.invalidateQueries({ queryKey: qk.authStatus });
+                      onToast('success', '已清除保存的 PAT');
+                    },
+                    onError: (err) => onToast('error', `清除失败：${err.message}`),
+                  },
+                );
               }}
               className="text-[13px] text-red-400 hover:text-red-300"
             >
               清除已保存的 PAT
             </button>
           )}
-          {message && <span className="text-xs text-emerald-500">{message}</span>}
         </div>
       </div>
     </div>
@@ -188,7 +257,7 @@ function fmtBytes(bytes: number): string {
   return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 
-function CacheTab() {
+function CacheTab({ onToast }: { onToast: ToastFn }) {
   const queryClient = useQueryClient();
   const settingsQuery = useQuery({ queryKey: qk.settings, queryFn: () => api<AppSettings>('/api/settings') });
   const statsQuery = useQuery({
@@ -199,6 +268,8 @@ function CacheTab() {
   const save = useSettingsMutation();
   const [dir, setDir] = useState('');
   const [retention, setRetention] = useState<string>('');
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [dirError, setDirError] = useState<{ message: string; canElevate?: boolean; targetDir?: string } | null>(null);
 
   useEffect(() => {
     if (settingsQuery.data && !dir) {
@@ -208,10 +279,80 @@ function CacheTab() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settingsQuery.data]);
 
+  const saveCacheDir = (nextPath: string | null) => {
+    setStatusMsg(null);
+    setDirError(null);
+    save.mutate(
+      { cacheDir: nextPath },
+      {
+        onSuccess: (updated) => {
+          setDir(updated.cacheDir ?? '');
+          const msg = updated.cacheDir
+            ? `缓存目录已保存：${updated.cacheDir}`
+            : '已清空缓存目录';
+          setStatusMsg(msg);
+          onToast('success', msg);
+          void queryClient.invalidateQueries({ queryKey: qk.cacheStats });
+        },
+        onError: (err) => {
+          const apiErr = err instanceof ApiError ? err : null;
+          const details = (apiErr?.details ?? {}) as { canElevate?: boolean; dir?: string };
+          setDirError({
+            message: err.message,
+            canElevate: Boolean(details.canElevate),
+            targetDir: details.dir ?? (nextPath ?? undefined),
+          });
+          onToast('error', err.message);
+        },
+      },
+    );
+  };
+
+  const pickFolder = useMutation({
+    mutationFn: () =>
+      apiPost<{ cancelled: boolean; path: string | null }>('/api/system/pick-directory', {
+        initialDir: dir.trim() || settingsQuery.data?.cacheDir || null,
+      }),
+    onSuccess: (res) => {
+      if (!res.cancelled && res.path) {
+        setDir(res.path);
+        saveCacheDir(res.path);
+      }
+    },
+    onError: (err: Error) => {
+      setDirError({ message: err.message });
+      onToast('error', err.message);
+    },
+  });
+
+  const authorizeDir = useMutation({
+    mutationFn: (targetPath: string) =>
+      apiPost<{ settings: AppSettings; created: boolean }>('/api/system/authorize-cache-dir', {
+        path: targetPath,
+      }),
+    onSuccess: ({ settings: updated }) => {
+      queryClient.setQueryData(qk.settings, updated);
+      setDir(updated.cacheDir ?? '');
+      setDirError(null);
+      const msg = `已通过系统授权创建并保存：${updated.cacheDir}`;
+      setStatusMsg(msg);
+      onToast('success', msg);
+      void queryClient.invalidateQueries({ queryKey: qk.cacheStats });
+    },
+    onError: (err: Error) => {
+      setDirError({ message: err.message });
+      onToast('error', err.message);
+    },
+  });
+
   const prune = useMutation({
     mutationFn: (opts: { olderThanDays?: number; targetWorktreePath?: string }) =>
       apiPost<{ removedCount: number; freedBytes: number }>('/api/cache/prune', opts),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: qk.cacheStats }),
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: qk.cacheStats });
+      onToast('success', `已清理 ${res.removedCount} 个 Worktree，释放 ${fmtBytes(res.freedBytes)}`);
+    },
+    onError: (err: Error) => onToast('error', `清理失败：${err.message}`),
   });
 
   const settings = settingsQuery.data;
@@ -220,26 +361,43 @@ function CacheTab() {
   return (
     <div className="space-y-5">
       <div className="rounded-lg border border-[#1e2536] bg-[#121826] p-5">
-        <h2 className="mb-1 text-sm font-medium">缓存根目录</h2>
+        <div className="mb-1 flex items-center justify-between">
+          <h2 className="text-sm font-medium">缓存根目录</h2>
+          <button
+            onClick={() => saveCacheDir('~/DeepViewerCache')}
+            disabled={save.isPending || pickFolder.isPending}
+            className="flex items-center gap-1 rounded-md bg-[#1f2b45] px-2.5 py-1 text-xs text-[#8db2ff] hover:bg-[#26345a] disabled:opacity-50"
+          >
+            <Sparkles className="h-3 w-3" /> 一键使用推荐目录 (~/DeepViewerCache)
+          </button>
+        </div>
         <p className="mb-3 text-xs text-slate-500">
-          所有 PR 分析均在真实代码树上执行：Bare Partial Clone + Detached Worktree 托管于此目录。
+          所有 PR 分析均在真实代码树上执行（Bare Partial Clone + Worktree）。可直接浏览选择文件夹，或输入新路径后自动创建。
         </p>
         <div className="flex gap-2">
           <input
             value={dir}
-            onChange={(e) => setDir(e.target.value)}
+            onChange={(e) => {
+              setDir(e.target.value);
+              if (dirError) setDirError(null);
+            }}
             placeholder="~/DeepViewerCache"
             className="mono flex-1 rounded-md border border-[#2a3247] bg-[#0f1420] px-3 py-2 text-sm outline-none focus:border-[#4a6dd6]"
           />
           <button
-            onClick={() => {
-              save.mutate({ cacheDir: dir.trim() || null });
-              setTimeout(() => void queryClient.invalidateQueries({ queryKey: qk.cacheStats }), 300);
-            }}
-            disabled={save.isPending}
+            onClick={() => pickFolder.mutate()}
+            disabled={pickFolder.isPending || save.isPending}
+            className="flex items-center gap-1.5 rounded-md border border-[#2a3247] bg-[#161c2a] px-3 py-2 text-sm text-slate-200 hover:border-[#3d4a6b] disabled:opacity-50"
+          >
+            {pickFolder.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <FolderOpen className="h-4 w-4" />}
+            浏览选择
+          </button>
+          <button
+            onClick={() => saveCacheDir(dir.trim() || null)}
+            disabled={save.isPending || pickFolder.isPending}
             className="rounded-md bg-[#3b62d9] px-4 py-2 text-sm text-white hover:bg-[#4a72e8] disabled:opacity-50"
           >
-            保存并校验
+            {save.isPending ? '保存中...' : '保存'}
           </button>
         </div>
         <div className="mt-3 flex items-center gap-2 text-xs text-slate-500">
@@ -254,13 +412,51 @@ function CacheTab() {
           />
           <span>天未访问的 Worktree 可被清理</span>
           <button
-            onClick={() => save.mutate({ cacheRetentionDays: Number(retention) || 14 })}
-            className="text-[#6ea8fe] hover:underline"
+            onClick={() => {
+              const days = Number(retention) || 14;
+              save.mutate(
+                { cacheRetentionDays: days },
+                {
+                  onSuccess: () => onToast('success', `自动回收天数已保存（${days} 天）`),
+                  onError: (err) => onToast('error', `保存失败：${err.message}`),
+                },
+              );
+            }}
+            disabled={save.isPending}
+            className="text-[#6ea8fe] hover:underline disabled:opacity-50"
           >
             保存
           </button>
         </div>
-        {settings?.cacheDir && (
+        {dirError && (
+          <div className="mt-3 rounded-md border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
+            <div className="flex items-start gap-2">
+              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+              <div className="flex-1">
+                <p>{dirError.message}</p>
+                {dirError.canElevate && dirError.targetDir && (
+                  <div className="mt-2 flex items-center gap-2">
+                    <button
+                      onClick={() => authorizeDir.mutate(dirError.targetDir!)}
+                      disabled={authorizeDir.isPending}
+                      className="rounded bg-amber-500/20 px-2.5 py-1 text-amber-200 hover:bg-amber-500/30 disabled:opacity-50"
+                    >
+                      {authorizeDir.isPending ? '等待系统授权...' : '申请系统授权并自动创建'}
+                    </button>
+                    <button
+                      onClick={() => saveCacheDir('~/DeepViewerCache')}
+                      className="rounded bg-[#1f2b45] px-2.5 py-1 text-[#8db2ff] hover:bg-[#26345a]"
+                    >
+                      改用推荐目录
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+        {statusMsg && <p className="mt-2 text-xs text-emerald-400">{statusMsg}</p>}
+        {settings?.cacheDir && !statusMsg && (
           <p className="mt-2 text-xs text-emerald-500">当前生效：{settings.cacheDir}</p>
         )}
       </div>
@@ -328,7 +524,7 @@ function CacheTab() {
 
 // ---------- Tab 3: AI 模型与 Agent ----------
 
-function ProvidersTab() {
+function ProvidersTab({ onToast }: { onToast: ToastFn }) {
   const queryClient = useQueryClient();
   const settingsQuery = useQuery({ queryKey: qk.settings, queryFn: () => api<AppSettings>('/api/settings') });
   const providersQuery = useQuery({
@@ -342,7 +538,11 @@ function ProvidersTab() {
 
   const remove = useMutation({
     mutationFn: (id: string) => apiDelete(`/api/providers/${id}`),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: qk.providers }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: qk.providers });
+      onToast('success', '已删除 Provider');
+    },
+    onError: (err: Error) => onToast('error', `删除失败：${err.message}`),
   });
 
   const test = useMutation({
@@ -371,7 +571,15 @@ function ProvidersTab() {
             默认导读与摘要模型
             <select
               value={settings?.defaultExplainProviderId ?? ''}
-              onChange={(e) => save.mutate({ defaultExplainProviderId: e.target.value || null })}
+              onChange={(e) =>
+                save.mutate(
+                  { defaultExplainProviderId: e.target.value || null },
+                  {
+                    onSuccess: () => onToast('success', '默认导读与摘要模型已保存'),
+                    onError: (err) => onToast('error', `保存失败：${err.message}`),
+                  },
+                )
+              }
               className="mt-1 w-full rounded-md border border-[#2a3247] bg-[#0f1420] px-2 py-1.5 text-[13px] text-slate-200"
             >
               <option value="">未指定</option>
@@ -386,7 +594,15 @@ function ProvidersTab() {
             默认检视与讨论模型
             <select
               value={settings?.defaultReviewProviderId ?? ''}
-              onChange={(e) => save.mutate({ defaultReviewProviderId: e.target.value || null })}
+              onChange={(e) =>
+                save.mutate(
+                  { defaultReviewProviderId: e.target.value || null },
+                  {
+                    onSuccess: () => onToast('success', '默认检视与讨论模型已保存'),
+                    onError: (err) => onToast('error', `保存失败：${err.message}`),
+                  },
+                )
+              }
               className="mt-1 w-full rounded-md border border-[#2a3247] bg-[#0f1420] px-2 py-1.5 text-[13px] text-slate-200"
             >
               <option value="">未指定</option>
@@ -636,7 +852,7 @@ const PROMPT_FIELDS: Array<{ key: keyof typeof DEFAULT_PROMPTS; label: string }>
   { key: 'reviewSummaryPrompt', label: '意见总结 Prompt' },
 ];
 
-function PromptsTab() {
+function PromptsTab({ onToast }: { onToast: ToastFn }) {
   const queryClient = useQueryClient();
   const settingsQuery = useQuery({ queryKey: qk.settings, queryFn: () => api<AppSettings>('/api/settings') });
   const save = useSettingsMutation();
@@ -690,10 +906,13 @@ function PromptsTab() {
                 }
                 onBlur={(e) => {
                   if (!settings) return;
-                  // 传入完整 prompts 对象以避免动态键的类型问题
-                  save.mutate({
-                    prompts: { ...settings.prompts, [field.key]: e.target.value },
-                  });
+                  save.mutate(
+                    { prompts: { ...settings.prompts, [field.key]: e.target.value } },
+                    {
+                      onSuccess: () => onToast('success', `${field.label}已保存`),
+                      onError: (err) => onToast('error', `保存失败：${err.message}`),
+                    },
+                  );
                 }}
                 rows={4}
                 className="w-full rounded-md border border-[#2a3247] bg-[#0f1420] px-3 py-2 text-[13px] leading-relaxed text-slate-200 outline-none focus:border-[#4a6dd6]"
@@ -702,7 +921,12 @@ function PromptsTab() {
           ))}
         </div>
         <button
-          onClick={() => apiPost<AppSettings>('/api/settings/reset-prompts', {}).then((s) => queryClient.setQueryData(qk.settings, s))}
+          onClick={() =>
+            apiPost<AppSettings>('/api/settings/reset-prompts', {}).then((s) => {
+              queryClient.setQueryData(qk.settings, s);
+              onToast('success', '全部提示词已恢复默认');
+            })
+          }
           className="mt-3 flex items-center gap-1 text-xs text-slate-400 hover:text-slate-200"
         >
           <RotateCcw className="h-3 w-3" /> 全部恢复默认
@@ -716,7 +940,15 @@ function PromptsTab() {
           <textarea
             value={ignoreText}
             onChange={(e) => setIgnoreText(e.target.value)}
-            onBlur={() => save.mutate({ ignorePatterns: linesToList(ignoreText) })}
+            onBlur={() =>
+              save.mutate(
+                { ignorePatterns: linesToList(ignoreText) },
+                {
+                  onSuccess: () => onToast('success', '忽略文件规则已保存'),
+                  onError: (err) => onToast('error', `保存失败：${err.message}`),
+                },
+              )
+            }
             rows={10}
             className="mono w-full rounded-md border border-[#2a3247] bg-[#0f1420] px-3 py-2 text-xs text-slate-300 outline-none focus:border-[#4a6dd6]"
           />
@@ -727,7 +959,15 @@ function PromptsTab() {
           <textarea
             value={nonBusinessText}
             onChange={(e) => setNonBusinessText(e.target.value)}
-            onBlur={() => save.mutate({ nonBusinessPatterns: linesToList(nonBusinessText) })}
+            onBlur={() =>
+              save.mutate(
+                { nonBusinessPatterns: linesToList(nonBusinessText) },
+                {
+                  onSuccess: () => onToast('success', '非业务文件规则已保存'),
+                  onError: (err) => onToast('error', `保存失败：${err.message}`),
+                },
+              )
+            }
             rows={10}
             className="mono w-full rounded-md border border-[#2a3247] bg-[#0f1420] px-3 py-2 text-xs text-slate-300 outline-none focus:border-[#4a6dd6]"
           />

@@ -176,6 +176,8 @@ export function PrDetailPage() {
                 );
                 return { ...old, explanations: [...rest, event.explanation] };
               });
+            } else if (event.type === 'error') {
+              setPageError(event.message);
             }
           },
           onError: (err) => setPageError(err.message),
@@ -210,6 +212,8 @@ export function PrDetailPage() {
                 ...old,
                 comments: [...old.comments, event.comment],
               }));
+            } else if (event.type === 'error') {
+              setPageError(event.message);
             }
           },
           onError: (err) => setPageError(err.message),
@@ -301,8 +305,11 @@ export function PrDetailPage() {
                 `/api/prs/${repoId}/${prNumber}/sync`,
                 {},
                 {
-                  onEvent: (event) =>
-                    applyTaskEvent('sync', event, { setRunningTask, updateRunningTask }, controller),
+                  onEvent: (event) => {
+                    applyTaskEvent('sync', event, { setRunningTask, updateRunningTask }, controller);
+                    if (event.type === 'error') setPageError(event.message);
+                  },
+                  onError: (err) => setPageError(err.message),
                 },
                 controller.signal,
               );

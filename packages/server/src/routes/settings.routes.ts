@@ -6,18 +6,12 @@ import { resolveGithubTokenWithFallback } from '../host/github-auth.js';
 import { githubProvider } from '../host/provider-instance.js';
 import { detectGhCliToken } from '../host/github-auth.js';
 import { getCacheStats, pruneCache, requireCacheDir } from '../git/cache-manager.js';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-
-function expandHomeDir(input: string): string {
-  const trimmed = input.trim();
-  if (trimmed === '~') return os.homedir();
-  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
-    return path.join(os.homedir(), trimmed.slice(2));
-  }
-  return trimmed;
-}
+import {
+  elevateCreateDirectoryMac,
+  ensureWritableDirectory,
+  getRecommendedCacheDir,
+  pickDirectoryDialog,
+} from '../services/system-fs.service.js';
 
 export const settingsRoutes = new Hono();
 
@@ -37,22 +31,34 @@ settingsRoutes.put('/api/settings', async (c) => {
   }
   const patch = parsed.data;
 
-  // cacheDir 变更：先展开 ~，再建目录并检测写权限
+  // cacheDir 变更：自动展开 ~、自动递归创建不存在的目录并检测写权限
   if (patch.cacheDir !== undefined && patch.cacheDir !== null && patch.cacheDir.trim() !== '') {
-    const dir = expandHomeDir(patch.cacheDir);
+    const { dir } = ensureWritableDirectory(patch.cacheDir);
     patch.cacheDir = dir;
-    try {
-      fs.mkdirSync(dir, { recursive: true });
-      const probe = path.join(dir, `.deepviewer-write-probe-${Date.now()}`);
-      fs.writeFileSync(probe, 'ok');
-      fs.rmSync(probe);
-    } catch {
-      throw validationError(`缓存目录不可写：${dir}`);
-    }
   }
 
   const updated = updateSettings(patch as Parameters<typeof updateSettings>[0]);
   return c.json(updated);
+});
+
+settingsRoutes.get('/api/system/recommended-cache-dir', (c) => {
+  return c.json({ path: getRecommendedCacheDir() });
+});
+
+settingsRoutes.post('/api/system/pick-directory', async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { initialDir?: string | null };
+  const selected = await pickDirectoryDialog(body.initialDir);
+  return c.json({ cancelled: selected === null, path: selected });
+});
+
+settingsRoutes.post('/api/system/authorize-cache-dir', async (c) => {
+  const body = (await c.req.json().catch(() => null)) as { path?: string } | null;
+  if (!body?.path || !body.path.trim()) {
+    throw validationError('path 不能为空');
+  }
+  const { dir, created } = await elevateCreateDirectoryMac(body.path);
+  const settings = updateSettings({ cacheDir: dir });
+  return c.json({ settings, created });
 });
 
 settingsRoutes.post('/api/settings/reset-prompts', async (c) => {

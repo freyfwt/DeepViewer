@@ -19,7 +19,8 @@ export function PrOverviewPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [lang, setLang] = useState<SummaryLang>('zh');
-  const [summaryError, setSummaryError] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<{ code?: string; message: string } | null>(null);
+  const [summaryError, setSummaryError] = useState<{ code?: string; message: string } | null>(null);
   const setRunningTask = useWorkbenchStore((s) => s.setRunningTask);
   const updateRunningTask = useWorkbenchStore((s) => s.updateRunningTask);
   const abortRef = useRef<AbortController | null>(null);
@@ -37,6 +38,7 @@ export function PrOverviewPage() {
   // !worktreeReady 时自动触发同步并展示进度
   const syncMutation = useMutation({
     mutationFn: async () => {
+      setSyncError(null);
       const controller = new AbortController();
       abortRef.current = controller;
       setRunningTask('sync', {
@@ -51,8 +53,11 @@ export function PrOverviewPage() {
         {
           onEvent: (event) => {
             applyTaskEvent('sync', event, { setRunningTask, updateRunningTask }, controller);
+            if (event.type === 'error') {
+              setSyncError({ code: event.code, message: event.message });
+            }
           },
-          onError: (err) => setSummaryError(err.message),
+          onError: (err) => setSyncError({ message: err.message }),
         },
         controller.signal,
       );
@@ -97,9 +102,11 @@ export function PrOverviewPage() {
                   return { ...old, summaries: { ...old.summaries, [targetLang]: event.summary } };
                 },
               );
+            } else if (event.type === 'error') {
+              setSummaryError({ code: event.code, message: event.message });
             }
           },
-          onError: (err) => setSummaryError(err.message),
+          onError: (err) => setSummaryError({ message: err.message }),
         },
         controller.signal,
       );
@@ -217,6 +224,19 @@ export function PrOverviewPage() {
             {meta.worktreeReady && !meta.localStatus.hasNewCommits && (
               <p className="text-slate-600">本地缓存已就绪（{meta.worktreeHeadSha?.slice(0, 8)}）</p>
             )}
+            {syncError && (
+              <div className="mt-2 flex items-center justify-between rounded-md bg-red-500/10 px-3 py-2 text-xs text-red-400">
+                <span>{syncError.message}</span>
+                {syncError.code === 'CACHE_DIR_NOT_CONFIGURED' && (
+                  <Link
+                    to="/settings?tab=cache"
+                    className="ml-3 shrink-0 rounded bg-red-500/20 px-2 py-0.5 text-red-200 hover:bg-red-500/30"
+                  >
+                    去设置缓存目录 →
+                  </Link>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -262,7 +282,25 @@ export function PrOverviewPage() {
           </div>
 
           {summaryError && (
-            <p className="mb-3 rounded-md bg-red-500/10 px-3 py-2 text-xs text-red-400">{summaryError}</p>
+            <div className="mb-3 flex items-center justify-between rounded-md bg-red-500/10 px-3 py-2 text-xs text-red-400">
+              <span>{summaryError.message}</span>
+              {summaryError.code === 'LLM_PROVIDER_NOT_CONFIGURED' && (
+                <Link
+                  to="/settings?tab=providers"
+                  className="ml-3 shrink-0 rounded bg-red-500/20 px-2 py-0.5 text-red-200 hover:bg-red-500/30"
+                >
+                  去配置 AI 模型 →
+                </Link>
+              )}
+              {summaryError.code === 'CACHE_DIR_NOT_CONFIGURED' && (
+                <Link
+                  to="/settings?tab=cache"
+                  className="ml-3 shrink-0 rounded bg-red-500/20 px-2 py-0.5 text-red-200 hover:bg-red-500/30"
+                >
+                  去设置缓存目录 →
+                </Link>
+              )}
+            </div>
           )}
 
           {runningSummary && (

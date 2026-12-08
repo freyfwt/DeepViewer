@@ -20,7 +20,7 @@ export function WelcomePage() {
       icon: Database,
       title: '配置托管缓存目录',
       desc: '指定本地 Git 仓库缓存位置（如 ~/DeepViewerCache）',
-      to: '/settings',
+      to: '/settings?tab=cache',
     },
     {
       done: Boolean(authQuery.data?.authenticated),
@@ -29,14 +29,14 @@ export function WelcomePage() {
       desc: authQuery.data?.username
         ? `已登录：${authQuery.data.username}`
         : '配置 Fine-grained PAT 或一键复用本机 gh CLI 登录态',
-      to: '/settings',
+      to: '/settings?tab=github',
     },
     {
       done: (providersQuery.data?.length ?? 0) > 0,
       icon: Bot,
       title: '添加 AI 模型 Provider',
       desc: '配置 OpenAI / Anthropic / 兼容网关的 Base URL、API Key 与模型',
-      to: '/settings',
+      to: '/settings?tab=providers',
     },
   ];
 

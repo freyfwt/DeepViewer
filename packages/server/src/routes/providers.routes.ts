@@ -1,0 +1,84 @@
+import { Hono } from 'hono';
+import { UpsertProviderInputSchema } from '@deepviewer/shared';
+import {
+  listProviders,
+  getProviderConfig,
+  createProvider,
+  updateProvider,
+  deleteProvider,
+  resolveProviderWithKey,
+} from '../db/repositories/providers.repo.js';
+import { validationError, notFoundError } from '../errors.js';
+import { createLlmClientFor } from '../agent/builtin.provider.js';
+
+export const providersRoutes = new Hono();
+
+providersRoutes.get('/api/providers', (c) => {
+  return c.json(listProviders());
+});
+
+providersRoutes.post('/api/providers', async (c) => {
+  const body = await c.req.json().catch(() => null);
+  const parsed = UpsertProviderInputSchema.safeParse(body);
+  if (!parsed.success) {
+    throw validationError('Provider 配置不正确', parsed.error.issues);
+  }
+  const input = parsed.data;
+  if (!input.apiKey || !input.apiKey.trim()) {
+    throw validationError('新建 Provider 必须提供 apiKey（本地 Ollama 可传 "ollama"）');
+  }
+  const config = createProvider({ ...input, apiKey: input.apiKey });
+  return c.json(config, 201);
+});
+
+providersRoutes.put('/api/providers/:id', async (c) => {
+  const id = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = UpsertProviderInputSchema.partial().safeParse(body);
+  if (!parsed.success) {
+    throw validationError('Provider 配置不正确', parsed.error.issues);
+  }
+  const existing = getProviderConfig(id);
+  if (!existing) throw notFoundError('Provider 不存在');
+  return c.json(updateProvider(id, parsed.data));
+});
+
+providersRoutes.delete('/api/providers/:id', (c) => {
+  const id = c.req.param('id');
+  const existing = getProviderConfig(id);
+  if (!existing) throw notFoundError('Provider 不存在');
+  deleteProvider(id);
+  return c.json({ deleted: true });
+});
+
+providersRoutes.post('/api/providers/:id/test', async (c) => {
+  const id = c.req.param('id');
+  const resolved = resolveProviderWithKey(id);
+  if (!resolved) throw notFoundError('Provider 不存在');
+  const started = Date.now();
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 30_000);
+  try {
+    const client = createLlmClientFor(resolved.config.protocol);
+    await client.complete({
+      baseUrl: resolved.config.baseUrl,
+      apiKey: resolved.apiKey || 'ollama',
+      model: resolved.config.model,
+      messages: [{ role: 'user', content: 'ping' }],
+      tools: [],
+      temperature: 0,
+      maxTokens: 16,
+      extraHeaders: resolved.config.extraHeaders,
+      signal: controller.signal,
+    });
+    return c.json({ ok: true, latencyMs: Date.now() - started });
+  } catch (err) {
+    return c.json({
+      ok: false,
+      latencyMs: Date.now() - started,
+      message: (err as Error).message ?? '连接失败',
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
+});

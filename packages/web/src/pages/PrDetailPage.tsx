@@ -1,0 +1,890 @@
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import {
+  ArrowLeft,
+  BookOpen,
+  ListTree,
+  Sparkles,
+  SearchCode,
+  FileText,
+  RotateCcw,
+  ChevronDown,
+  ChevronRight,
+  X,
+  Loader2,
+} from 'lucide-react';
+import type {
+  DiffFile,
+  FileExplanation,
+  PrDetailMeta,
+  ReviewComment,
+  RemotePrComment,
+  CommentSeverity,
+} from '@deepviewer/shared';
+import { api, apiDelete, apiPost, cancelTask, consumeSsePost } from '../lib/api.js';
+import { qk } from '../lib/query-keys.js';
+import {
+  useWorkbenchStore,
+  applyTaskEvent,
+  type DraftLineSelection,
+} from '../stores/workbench.store.js';
+import { DiffViewer } from '../components/diff/DiffViewer.js';
+import { FileCardsColumn } from '../components/cards/FileCardsColumn.js';
+import { CommentDiscussionDrawer } from '../components/drawer/CommentDiscussionDrawer.js';
+import { ReviewSummaryModal } from '../components/modals/ReviewSummaryModal.js';
+import { PublishReviewModal } from '../components/modals/PublishReviewModal.js';
+import { cn, SEVERITY_META, FILE_STATUS_META } from '../components/ui/base.js';
+
+interface DiffResponse {
+  headSha: string;
+  mergeBaseSha: string;
+  files: DiffFile[];
+  explanations: FileExplanation[];
+  comments: ReviewComment[];
+}
+
+interface OverviewResponse {
+  meta: PrDetailMeta;
+  remoteComments: RemotePrComment[];
+  draftSummary: string;
+}
+
+export function PrDetailPage() {
+  const { repoId, prNumber: prNumberStr } = useParams<{ repoId: string; prNumber: string }>();
+  const prNumber = Number(prNumberStr);
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const [searchParams] = useSearchParams();
+  const initialFile = searchParams.get('file');
+
+  const store = useWorkbenchStore();
+  const diffLayout = useWorkbenchStore((s) => s.diffLayout);
+  const setDiffLayout = useWorkbenchStore((s) => s.setDiffLayout);
+  const viewFilter = useWorkbenchStore((s) => s.viewFilter);
+  const setViewFilter = useWorkbenchStore((s) => s.setViewFilter);
+  const severityFilter = useWorkbenchStore((s) => s.severityFilter);
+  const setSeverityFilter = useWorkbenchStore((s) => s.setSeverityFilter);
+  const fileOrderMode = useWorkbenchStore((s) => s.fileOrderMode);
+  const setFileOrderMode = useWorkbenchStore((s) => s.setFileOrderMode);
+  const fileDrawerOpen = useWorkbenchStore((s) => s.fileDrawerOpen);
+  const setFileDrawerOpen = useWorkbenchStore((s) => s.setFileDrawerOpen);
+  const activeAnchor = useWorkbenchStore((s) => s.activeAnchor);
+  const setActiveAnchor = useWorkbenchStore((s) => s.setActiveAnchor);
+  const draftLineSelection = useWorkbenchStore((s) => s.draftLineSelection);
+  const setDraftLineSelection = useWorkbenchStore((s) => s.setDraftLineSelection);
+  const activeDiscussionCommentId = useWorkbenchStore((s) => s.activeDiscussionCommentId);
+  const setActiveDiscussionCommentId = useWorkbenchStore((s) => s.setActiveDiscussionCommentId);
+  const setRunningTask = useWorkbenchStore((s) => s.setRunningTask);
+  const updateRunningTask = useWorkbenchStore((s) => s.updateRunningTask);
+
+  const [summaryModalOpen, setSummaryModalOpen] = useState(false);
+  const [publishModalOpen, setPublishModalOpen] = useState(false);
+  const [ignoredExpanded, setIgnoredExpanded] = useState(false);
+  const [collapsedFiles, setCollapsedFiles] = useState<Set<string>>(new Set());
+  const [draftSummary, setDraftSummary] = useState<string | null>(null);
+  const [pageError, setPageError] = useState<string | null>(null);
+
+  const diffQuery = useQuery({
+    queryKey: qk.prDiff(repoId ?? '', prNumber),
+    queryFn: () => api<DiffResponse>(`/api/prs/${repoId}/${prNumber}/diff`),
+    enabled: Boolean(repoId),
+  });
+  const overviewQuery = useQuery({
+    queryKey: qk.prOverview(repoId ?? '', prNumber),
+    queryFn: () => api<OverviewResponse>(`/api/prs/${repoId}/${prNumber}`),
+    enabled: Boolean(repoId),
+  });
+
+  const diff = diffQuery.data;
+  const meta = overviewQuery.data?.meta;
+  const remoteComments = overviewQuery.data?.remoteComments ?? [];
+  const currentDraftSummary = draftSummary ?? overviewQuery.data?.draftSummary ?? '';
+
+  // 从概览页「建议阅读顺序」带 ?file= 跳转时，自动展开并滚动定位到目标文件
+  useEffect(() => {
+    if (!initialFile || !diff) return;
+    setCollapsedFiles((prev) => {
+      if (!prev.has(initialFile)) return prev;
+      const next = new Set(prev);
+      next.delete(initialFile);
+      return next;
+    });
+    setActiveAnchor({ filePath: initialFile, side: 'RIGHT', startLine: null, endLine: null });
+    const timer = setTimeout(() => {
+      document
+        .getElementById(`file-section-${CSS.escape(initialFile)}`)
+        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 50);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialFile, Boolean(diff)]);
+
+  // 文件排序：建议阅读顺序 / 文件树（目录字典序）
+  const orderedFiles = useMemo(() => {
+    if (!diff) return [];
+    const visible = diff.files.filter((f) => !f.isIgnored);
+    const ignored = diff.files.filter((f) => f.isIgnored);
+    void ignored;
+    if (fileOrderMode === 'file_tree') {
+      return [...visible].sort((a, b) => a.path.localeCompare(b.path));
+    }
+    // reading_order：用概览页 summaries 的 readingOrder（若存在），否则保持 diff 顺序
+    const summaries = (overviewQuery.data as unknown as {
+      summaries?: Record<string, { readingOrder?: Array<{ filePath: string }> }>;
+    })?.summaries;
+    const order = Object.values(summaries ?? {})
+      .flatMap((s) => s?.readingOrder ?? [])
+      .map((r) => r.filePath);
+    if (order.length === 0) return visible;
+    const rank = new Map(order.map((p, i) => [p, i]));
+    return [...visible].sort(
+      (a, b) => (rank.get(a.path) ?? 9999) - (rank.get(b.path) ?? 9999),
+    );
+  }, [diff, fileOrderMode, overviewQuery.data]);
+
+  const ignoredFiles = diff?.files.filter((f) => f.isIgnored) ?? [];
+
+  const selectedComments = diff?.comments.filter(
+    (c) => c.selectedForPublish && !c.isOutdated && !c.publishedReviewId,
+  ) ?? [];
+
+  // ---------- AI 任务（导读 / 检视，彼此独立可取消） ----------
+
+  const updateDiffCache = (updater: (old: DiffResponse) => DiffResponse) => {
+    queryClient.setQueryData<DiffResponse>(qk.prDiff(repoId ?? '', prNumber), (old) =>
+      old ? updater(old) : old,
+    );
+  };
+
+  const runExplain = async (opts: { force?: boolean; filePaths?: string[] }) => {
+    setPageError(null);
+    const controller = new AbortController();
+    setRunningTask('explain', { message: '准备导读...', current: 0, total: 0, abortController: controller });
+    try {
+      await consumeSsePost(
+        `/api/prs/${repoId}/${prNumber}/explain`,
+        { force: opts.force ?? false, filePaths: opts.filePaths },
+        {
+          onEvent: (event) => {
+            applyTaskEvent('explain', event, { setRunningTask, updateRunningTask }, controller);
+            if (event.type === 'file_explanation') {
+              // 原地热更新防闪烁
+              updateDiffCache((old) => {
+                const rest = old.explanations.filter(
+                  (e) => e.filePath !== event.explanation.filePath,
+                );
+                return { ...old, explanations: [...rest, event.explanation] };
+              });
+            }
+          },
+          onError: (err) => setPageError(err.message),
+        },
+        controller.signal,
+      );
+    } finally {
+      setRunningTask('explain', null);
+    }
+  };
+
+  const runReview = async (opts: { filePaths?: string[]; clearPreviousAi?: boolean }) => {
+    setPageError(null);
+    if (opts.clearPreviousAi) {
+      // 同步清除本地缓存中未发布的旧 AI 意见，避免新旧混排
+      updateDiffCache((old) => ({
+        ...old,
+        comments: old.comments.filter((c) => !(c.source === 'ai' && !c.publishedReviewId)),
+      }));
+    }
+    const controller = new AbortController();
+    setRunningTask('review', { message: '准备检视...', current: 0, total: 0, abortController: controller });
+    try {
+      await consumeSsePost(
+        `/api/prs/${repoId}/${prNumber}/review`,
+        { filePaths: opts.filePaths, clearPreviousAi: opts.clearPreviousAi },
+        {
+          onEvent: (event) => {
+            applyTaskEvent('review', event, { setRunningTask, updateRunningTask }, controller);
+            if (event.type === 'review_comment') {
+              updateDiffCache((old) => ({
+                ...old,
+                comments: [...old.comments, event.comment],
+              }));
+            }
+          },
+          onError: (err) => setPageError(err.message),
+        },
+        controller.signal,
+      );
+    } finally {
+      setRunningTask('review', null);
+    }
+  };
+
+  // ---------- 人工划行新建意见 ----------
+
+  const [commentForm, setCommentForm] = useState<{
+    severity: CommentSeverity;
+    title: string;
+    body: string;
+  }>({ severity: 'suggestion', title: '', body: '' });
+
+  const submitManualComment = async () => {
+    if (!draftLineSelection || !commentForm.title.trim()) return;
+    const created = await apiPost<ReviewComment>(`/api/prs/${repoId}/${prNumber}/comments`, {
+      filePath: draftLineSelection.filePath,
+      side: draftLineSelection.side,
+      startLine: draftLineSelection.startLine,
+      endLine: draftLineSelection.endLine,
+      severity: commentForm.severity,
+      title: commentForm.title.trim(),
+      body: commentForm.body,
+    });
+    updateDiffCache((old) => ({ ...old, comments: [...old.comments, created] }));
+    setDraftLineSelection(null);
+    setCommentForm({ severity: 'suggestion', title: '', body: '' });
+  };
+
+  const deleteComment = async (id: string) => {
+    await apiDelete(`/api/comments/${id}`);
+    updateDiffCache((old) => ({ ...old, comments: old.comments.filter((c) => c.id !== id) }));
+  };
+
+  const updateCommentInCache = (updated: ReviewComment) => {
+    updateDiffCache((old) => ({
+      ...old,
+      comments: old.comments.map((c) => (c.id === updated.id ? updated : c)),
+    }));
+  };
+
+  const runningExplain = useWorkbenchStore((s) => s.runningTasks['explain']);
+  const runningReview = useWorkbenchStore((s) => s.runningTasks['review']);
+
+  const discussedComment = diff?.comments.find((c) => c.id === activeDiscussionCommentId) ?? null;
+
+  if (diffQuery.isLoading || overviewQuery.isLoading) {
+    return <div className="flex h-full items-center justify-center text-sm text-slate-500">加载工作台数据...</div>;
+  }
+  if (diffQuery.isError || !diff || !meta) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-3 p-8">
+        <p className="text-sm text-red-400">{(diffQuery.error as Error)?.message ?? '加载失败'}</p>
+        <button
+          className="rounded-md border border-[#2a3247] px-3 py-1.5 text-sm text-slate-300"
+          onClick={() => diffQuery.refetch()}
+        >
+          重试
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="relative flex h-full flex-col overflow-hidden">
+      {/* 顶部 Sticky PR 级导航栏 56px */}
+      <div className="flex h-14 shrink-0 items-center gap-3 border-b border-[#1e2536] bg-[#10141d] px-4">
+        <button
+          onClick={() => navigate(`/repos/${repoId}/pr/${prNumber}`)}
+          className="flex items-center gap-1 rounded-md px-2 py-1 text-[13px] text-slate-400 hover:bg-[#1b2334] hover:text-slate-200"
+        >
+          <ArrowLeft className="h-4 w-4" /> 概览
+        </button>
+        <span className="mono max-w-[280px] truncate text-[13px] text-slate-300">
+          #{prNumber} {meta.title}
+        </span>
+        {meta.localStatus.hasNewCommits && (
+          <button
+            onClick={async () => {
+              const controller = new AbortController();
+              setRunningTask('sync', { message: '同步中...', current: 0, total: 3, abortController: controller });
+              await consumeSsePost(
+                `/api/prs/${repoId}/${prNumber}/sync`,
+                {},
+                {
+                  onEvent: (event) =>
+                    applyTaskEvent('sync', event, { setRunningTask, updateRunningTask }, controller),
+                },
+                controller.signal,
+              );
+              setRunningTask('sync', null);
+              void queryClient.invalidateQueries({ queryKey: qk.prDiff(repoId ?? '', prNumber) });
+              void queryClient.invalidateQueries({ queryKey: qk.prOverview(repoId ?? '', prNumber) });
+            }}
+            className="rounded bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-400 hover:bg-amber-500/25"
+          >
+            有新提交 · 同步
+          </button>
+        )}
+        {meta.worktreeReady && (
+          <span className="mono rounded bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-500">
+            {diff.headSha.slice(0, 8)}
+          </span>
+        )}
+
+        {/* 文件目录开关 */}
+        <button
+          onClick={() => setFileDrawerOpen(!fileDrawerOpen)}
+          className="flex items-center gap-1 rounded-md border border-[#2a3247] px-2.5 py-1 text-[13px] text-slate-300 hover:border-[#3d4a6b]"
+        >
+          <ListTree className="h-3.5 w-3.5" />
+          {orderedFiles.length} 文件
+        </button>
+
+        {/* 视图过滤 */}
+        <div className="flex rounded-md border border-[#2a3247] p-0.5 text-xs">
+          {(
+            [
+              ['all', '全部'],
+              ['explanations', '仅导读'],
+              ['reviews', '仅检视'],
+              ['selected', `仅已勾选(${selectedComments.length})`],
+            ] as Array<[typeof viewFilter, string]>
+          ).map(([value, label]) => (
+            <button
+              key={value}
+              onClick={() => setViewFilter(value)}
+              className={cn('rounded px-2 py-1', viewFilter === value ? 'bg-[#263145] text-white' : 'text-slate-400')}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <select
+          value={severityFilter}
+          onChange={(e) => setSeverityFilter(e.target.value as CommentSeverity | 'all')}
+          className="rounded-md border border-[#2a3247] bg-[#0f1420] px-2 py-1 text-xs text-slate-300"
+        >
+          <option value="all">全部级别</option>
+          {Object.entries(SEVERITY_META).map(([key, meta2]) => (
+            <option key={key} value={key}>
+              {meta2.label}
+            </option>
+          ))}
+        </select>
+
+        {/* Diff 模式 */}
+        <div className="flex rounded-md border border-[#2a3247] p-0.5 text-xs">
+          {(['unified', 'split'] as const).map((mode) => (
+            <button
+              key={mode}
+              onClick={() => setDiffLayout(mode)}
+              className={cn('rounded px-2 py-1 capitalize', diffLayout === mode ? 'bg-[#263145] text-white' : 'text-slate-400')}
+            >
+              {mode === 'unified' ? 'Unified' : 'Split'}
+            </button>
+          ))}
+        </div>
+
+        {/* 两个独立 AI 按钮 */}
+        <div className="ml-auto flex items-center gap-2">
+          <AiTaskButton
+            icon={<BookOpen className="h-3.5 w-3.5" />}
+            label="AI 代码导读"
+            running={runningExplain}
+            onStart={() => void runExplain({})}
+            onForce={() => void runExplain({ force: true })}
+            onCancel={() => cancelTask(runningExplain)}
+          />
+          <AiTaskButton
+            icon={<SearchCode className="h-3.5 w-3.5" />}
+            label="AI 代码检视"
+            running={runningReview}
+            onStart={() => void runReview({})}
+            onForce={() => void runReview({ clearPreviousAi: true })}
+            onCancel={() => cancelTask(runningReview)}
+          />
+        </div>
+      </div>
+
+      {pageError && (
+        <div className="flex items-center justify-between bg-red-500/10 px-4 py-1.5 text-xs text-red-400">
+          <span>{pageError}</span>
+          <button onClick={() => setPageError(null)}>
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* 文件目录抽屉 */}
+      {fileDrawerOpen && (
+        <FileDrawer
+          files={orderedFiles}
+          explanations={diff.explanations}
+          comments={diff.comments}
+          readingOrderMode={fileOrderMode === 'reading_order'}
+          onToggleMode={() => setFileOrderMode(fileOrderMode === 'reading_order' ? 'file_tree' : 'reading_order')}
+          onSelectFile={(path) => {
+            setCollapsedFiles((prev) => {
+              const next = new Set(prev);
+              next.delete(path);
+              return next;
+            });
+            setActiveAnchor({ filePath: path, side: 'RIGHT', startLine: null, endLine: null });
+            setFileDrawerOpen(false);
+            document
+              .getElementById(`file-section-${CSS.escape(path)}`)
+              ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }}
+          onClose={() => setFileDrawerOpen(false)}
+          initialFile={initialFile}
+        />
+      )}
+
+      {/* 主内容区：双栏画布 */}
+      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        <div className="space-y-8">
+          {orderedFiles.map((file) => (
+            <FileSection
+              key={file.path}
+              file={file}
+              collapsed={collapsedFiles.has(file.path)}
+              onToggleCollapse={() =>
+                setCollapsedFiles((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(file.path)) next.delete(file.path);
+                  else next.add(file.path);
+                  return next;
+                })
+              }
+              diffLayout={diffLayout}
+              remoteComments={remoteComments}
+              explanations={diff.explanations.filter((e) => e.filePath === file.path)}
+              comments={diff.comments.filter((c) => c.filePath === file.path)}
+              onLineSelect={(sel) =>
+                setDraftLineSelection({ filePath: file.path, ...sel } as DraftLineSelection)
+              }
+              onUpdateComment={updateCommentInCache}
+              onDeleteComment={(id) => void deleteComment(id)}
+              onRerunExplain={() => void runExplain({ force: true, filePaths: [file.path] })}
+              onReviewFile={() => void runReview({ filePaths: [file.path] })}
+            />
+          ))}
+        </div>
+
+        {/* 已忽略文件折叠区 */}
+        {ignoredFiles.length > 0 && (
+          <div className="mt-6">
+            <button
+              onClick={() => setIgnoredExpanded(!ignoredExpanded)}
+              className="flex items-center gap-1 text-xs text-slate-500 hover:text-slate-300"
+            >
+              {ignoredExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+              已忽略 {ignoredFiles.length} 个生成/锁文件，点击展开
+            </button>
+            {ignoredExpanded && (
+              <div className="mt-2 space-y-1">
+                {ignoredFiles.map((f) => (
+                  <p key={f.path} className="mono rounded bg-[#0f1420] px-3 py-1.5 text-xs text-slate-600">
+                    {f.path} <span className="text-slate-700">(+{f.additions}/-{f.deletions})</span>
+                  </p>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* 人工划行新建意见内联表单 */}
+      {draftLineSelection && (
+        <div className="fixed bottom-24 left-1/2 z-40 w-[520px] -translate-x-1/2 rounded-lg border border-[#3b62d9] bg-[#141926] p-4 shadow-2xl">
+          <div className="mb-2 flex items-center justify-between">
+            <p className="mono text-xs text-[#8db2ff]">
+              {draftLineSelection.filePath} · {draftLineSelection.side}
+              {draftLineSelection.startLine === draftLineSelection.endLine
+                ? `:${draftLineSelection.endLine}`
+                : `:${draftLineSelection.startLine}-${draftLineSelection.endLine}`}
+            </p>
+            <button onClick={() => setDraftLineSelection(null)} className="text-slate-500 hover:text-slate-300">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <div className="mb-2 flex gap-1.5">
+            {(Object.entries(SEVERITY_META) as Array<[CommentSeverity, { label: string; className: string }]>).map(
+              ([key, sm]) => (
+                <button
+                  key={key}
+                  onClick={() => setCommentForm({ ...commentForm, severity: key })}
+                  className={cn(
+                    'rounded px-2 py-0.5 text-[11px]',
+                    commentForm.severity === key ? sm.className : 'bg-slate-500/10 text-slate-500',
+                  )}
+                >
+                  {sm.label}
+                </button>
+              ),
+            )}
+          </div>
+          <input
+            value={commentForm.title}
+            onChange={(e) => setCommentForm({ ...commentForm, title: e.target.value })}
+            placeholder="一句话结论（必填）"
+            className="mb-2 w-full rounded-md border border-[#2a3247] bg-[#0f1420] px-3 py-2 text-[13px] text-slate-200 outline-none focus:border-[#4a6dd6]"
+          />
+          <textarea
+            value={commentForm.body}
+            onChange={(e) => setCommentForm({ ...commentForm, body: e.target.value })}
+            rows={3}
+            placeholder="详细描述（支持 Markdown）"
+            className="mono w-full resize-none rounded-md border border-[#2a3247] bg-[#0f1420] px-3 py-2 text-[12.5px] text-slate-200 outline-none focus:border-[#4a6dd6]"
+          />
+          <div className="mt-2 flex justify-end gap-2">
+            <button
+              onClick={() => setDraftLineSelection(null)}
+              className="rounded-md px-3 py-1.5 text-[13px] text-slate-400 hover:text-slate-200"
+            >
+              取消
+            </button>
+            <button
+              onClick={() => void submitManualComment()}
+              disabled={!commentForm.title.trim()}
+              className="rounded-md bg-[#3b62d9] px-3 py-1.5 text-[13px] text-white hover:bg-[#4a72e8] disabled:opacity-50"
+            >
+              新建检视意见
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 右下角悬浮双按钮 */}
+      <div className="fixed bottom-6 right-6 z-30 flex items-center gap-2">
+        <button
+          onClick={() => setSummaryModalOpen(true)}
+          className="flex items-center gap-1.5 rounded-full border border-[#2a3247] bg-[#141926] px-4 py-2.5 text-[13px] text-slate-200 shadow-xl hover:border-[#3d4a6b]"
+        >
+          <FileText className="h-4 w-4 text-[#8db2ff]" />
+          总结所有意见 ({selectedComments.length})
+        </button>
+        <button
+          onClick={() => setPublishModalOpen(true)}
+          className="flex items-center gap-1.5 rounded-full bg-[#3b62d9] px-5 py-2.5 text-[13px] font-medium text-white shadow-xl hover:bg-[#4a72e8]"
+        >
+          发布检视意见
+        </button>
+      </div>
+
+      {/* 弹窗与抽屉 */}
+      {summaryModalOpen && (
+        <ReviewSummaryModal
+          repoId={repoId!}
+          prNumber={prNumber}
+          selectedCount={selectedComments.length}
+          draftSummary={currentDraftSummary}
+          onClose={() => setSummaryModalOpen(false)}
+          onSummaryChanged={(body) => setDraftSummary(body)}
+        />
+      )}
+      {publishModalOpen && (
+        <PublishReviewModal
+          repoId={repoId!}
+          prNumber={prNumber}
+          comments={diff.comments}
+          draftSummary={currentDraftSummary}
+          onClose={() => setPublishModalOpen(false)}
+          onPublished={() => {
+            void queryClient.invalidateQueries({ queryKey: qk.prDiff(repoId ?? '', prNumber) });
+            void queryClient.invalidateQueries({ queryKey: qk.prOverview(repoId ?? '', prNumber) });
+          }}
+        />
+      )}
+      {discussedComment && (
+        <CommentDiscussionDrawer
+          repoId={repoId!}
+          prNumber={prNumber}
+          comment={discussedComment}
+          onClose={() => setActiveDiscussionCommentId(null)}
+          onCommentUpdated={updateCommentInCache}
+        />
+      )}
+    </div>
+  );
+}
+
+// ---------- AI 任务按钮（进度胶囊 + 取消 + 强制全量下拉） ----------
+
+function AiTaskButton({
+  icon,
+  label,
+  running,
+  onStart,
+  onForce,
+  onCancel,
+}: {
+  icon: ReactNode;
+  label: string;
+  running: { message: string; current: number; total: number; lastToolCall?: string; abortController: AbortController } | undefined;
+  onStart: () => void;
+  onForce: () => void;
+  onCancel: () => void;
+}) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  if (running) {
+    return (
+      <div className="flex items-center gap-1.5 rounded-full bg-[#1a2338] px-3 py-1.5 text-xs text-slate-300">
+        <Loader2 className="h-3.5 w-3.5 animate-spin text-[#8db2ff]" />
+        <span className="max-w-[220px] truncate">
+          {running.total > 0 ? `${running.message} (${running.current}/${running.total})` : running.message}
+        </span>
+        {running.lastToolCall && (
+          <span className="mono hidden max-w-[180px] truncate text-[11px] text-slate-500 xl:inline">
+            🔍 {running.lastToolCall}
+          </span>
+        )}
+        <button onClick={onCancel} title="取消任务" className="text-red-400 hover:text-red-300">
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="relative flex">
+      <button
+        onClick={onStart}
+        className="flex items-center gap-1.5 rounded-md border border-[#2a3247] bg-[#141926] px-3 py-1.5 text-[13px] text-slate-200 hover:border-[#3b62d9] hover:text-white"
+      >
+        {icon} {label}
+      </button>
+      <button
+        title="强制全量重跑"
+        onClick={() => setMenuOpen(!menuOpen)}
+        className="rounded-r-md border border-l-0 border-[#2a3247] bg-[#141926] px-1 text-slate-500 hover:text-slate-300"
+      >
+        <ChevronDown className="h-3.5 w-3.5" />
+      </button>
+      {menuOpen && (
+        <div className="absolute right-0 top-full z-20 mt-1 w-44 rounded-md border border-[#2a3247] bg-[#141926] py-1 shadow-xl">
+          <button
+            onClick={() => {
+              setMenuOpen(false);
+              onStart();
+            }}
+            className="flex w-full items-center gap-1.5 px-3 py-1.5 text-xs text-slate-300 hover:bg-[#1b2334]"
+          >
+            <Sparkles className="h-3 w-3" /> 仅未完成文件
+          </button>
+          <button
+            onClick={() => {
+              setMenuOpen(false);
+              onForce();
+            }}
+            className="flex w-full items-center gap-1.5 px-3 py-1.5 text-xs text-slate-300 hover:bg-[#1b2334]"
+          >
+            <RotateCcw className="h-3 w-3" /> 强制全量重新执行
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------- 文件目录抽屉 ----------
+
+function FileDrawer({
+  files,
+  explanations,
+  comments,
+  readingOrderMode,
+  onToggleMode,
+  onSelectFile,
+  onClose,
+  initialFile,
+}: {
+  files: DiffFile[];
+  explanations: FileExplanation[];
+  comments: ReviewComment[];
+  readingOrderMode: boolean;
+  onToggleMode: () => void;
+  onSelectFile: (path: string) => void;
+  onClose: () => void;
+  initialFile: string | null;
+}) {
+  void initialFile;
+  return (
+    <div className="absolute bottom-0 left-0 top-14 z-30 flex w-80 flex-col border-r border-[#2a3247] bg-[#10141d] shadow-xl">
+      <div className="flex items-center justify-between border-b border-[#2a3247] px-4 py-2.5">
+        <div className="flex rounded-md border border-[#2a3247] p-0.5 text-xs">
+          <button
+            onClick={() => !readingOrderMode || onToggleMode()}
+            className={cn('rounded px-2 py-0.5', readingOrderMode ? 'bg-[#263145] text-white' : 'text-slate-400')}
+          >
+            建议阅读顺序
+          </button>
+          <button
+            onClick={() => readingOrderMode && onToggleMode()}
+            className={cn('rounded px-2 py-0.5', !readingOrderMode ? 'bg-[#263145] text-white' : 'text-slate-400')}
+          >
+            文件树
+          </button>
+        </div>
+        <button onClick={onClose} className="text-slate-500 hover:text-slate-200">
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto p-2">
+        {files.map((file, idx) => {
+          const exp = explanations.find((e) => e.filePath === file.path);
+          const fileComments = comments.filter((c) => c.filePath === file.path);
+          const statusMeta = FILE_STATUS_META[file.status];
+          return (
+            <button
+              key={file.path}
+              onClick={() => onSelectFile(file.path)}
+              className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left hover:bg-[#1a2132]"
+            >
+              {readingOrderMode && <span className="mono text-[11px] text-slate-600">{idx + 1}</span>}
+              <span className={cn('text-[12px] font-medium', statusMeta?.className)}>{statusMeta?.label}</span>
+              <span className="mono min-w-0 flex-1 truncate text-xs text-slate-300">{file.path}</span>
+              <span className="text-[11px] text-emerald-500/80">+{file.additions}</span>
+              <span className="text-[11px] text-red-500/80">-{file.deletions}</span>
+              <span className="flex items-center gap-1">
+                {/* 导读状态点 */}
+                <span
+                  title="导读状态"
+                  className={cn(
+                    'h-1.5 w-1.5 rounded-full',
+                    exp?.status === 'completed' ? 'bg-emerald-500' : exp?.status === 'failed' ? 'bg-red-500' : exp?.status === 'running' ? 'bg-amber-400 animate-pulse' : 'bg-slate-700',
+                  )}
+                />
+                {fileComments.length > 0 && (
+                  <span className="rounded bg-[#3b62d9]/20 px-1 text-[10px] text-[#8db2ff]">
+                    {fileComments.length}
+                  </span>
+                )}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// ---------- 单文件区块（左 Diff + 右卡片堆叠） ----------
+
+function FileSection({
+  file,
+  collapsed,
+  onToggleCollapse,
+  diffLayout,
+  remoteComments,
+  explanations,
+  comments,
+  onLineSelect,
+  onUpdateComment,
+  onDeleteComment,
+  onRerunExplain,
+  onReviewFile,
+}: {
+  file: DiffFile;
+  collapsed: boolean;
+  onToggleCollapse: () => void;
+  diffLayout: 'unified' | 'split';
+  remoteComments: RemotePrComment[];
+  explanations: FileExplanation[];
+  comments: ReviewComment[];
+  onLineSelect: (sel: { side: 'LEFT' | 'RIGHT'; startLine: number; endLine: number }) => void;
+  onUpdateComment: (c: ReviewComment) => void;
+  onDeleteComment: (id: string) => void;
+  onRerunExplain: () => void;
+  onReviewFile: () => void;
+}) {
+  const activeAnchor = useWorkbenchStore((s) => s.activeAnchor);
+  const setActiveAnchor = useWorkbenchStore((s) => s.setActiveAnchor);
+  const statusMeta = FILE_STATUS_META[file.status];
+
+  const handleCodeLineClick = (side: 'LEFT' | 'RIGHT', lineNo: number) => {
+    // 反向锚定：点击左侧代码行，优先匹配对应检视意见，其次匹配分块导读卡片
+    const matchedComment = comments.find(
+      (c) =>
+        c.anchorType === 'line' &&
+        c.side === side &&
+        c.startLine !== null &&
+        c.endLine !== null &&
+        lineNo >= c.startLine &&
+        lineNo <= c.endLine,
+    );
+    if (matchedComment) {
+      setActiveAnchor({
+        filePath: file.path,
+        side: matchedComment.side,
+        startLine: matchedComment.startLine,
+        endLine: matchedComment.endLine,
+        cardId: `cmt-${matchedComment.id}`,
+      });
+      return;
+    }
+    const blocks = explanations.flatMap((e) => (e.status === 'completed' ? e.blocks : []));
+    const matchedBlock = blocks.find(
+      (b) =>
+        b.granularity === 'chunk' &&
+        b.side === side &&
+        b.startLine !== null &&
+        b.endLine !== null &&
+        lineNo >= b.startLine &&
+        lineNo <= b.endLine,
+    );
+    if (matchedBlock) {
+      setActiveAnchor({
+        filePath: file.path,
+        side: matchedBlock.side,
+        startLine: matchedBlock.startLine,
+        endLine: matchedBlock.endLine,
+        cardId: `exp-${matchedBlock.id}`,
+      });
+    }
+  };
+  return (
+    <section id={`file-section-${CSS.escape(file.path)}`}>
+      {/* 文件头 Sticky Bar */}
+      <div className="sticky top-0 z-10 mb-3 flex items-center gap-2 border-b border-[#1e2536] bg-[#0d1017]/95 px-1 py-2 backdrop-blur">
+        <button onClick={onToggleCollapse} className="text-slate-500 hover:text-slate-200">
+          {collapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+        </button>
+        <span className={cn('text-[13px] font-semibold', statusMeta?.className)}>{statusMeta?.label}</span>
+        <span className="mono min-w-0 flex-1 truncate text-[13px] text-slate-200">{file.path}</span>
+        {file.isNonBusiness && (
+          <span className="rounded bg-slate-500/15 px-1.5 py-0.5 text-[11px] text-slate-400">
+            非业务 · 文件级导读
+          </span>
+        )}
+        <span className="text-xs text-emerald-500">+{file.additions}</span>
+        <span className="text-xs text-red-500">-{file.deletions}</span>
+        <button
+          title="单文件重新导读"
+          onClick={onRerunExplain}
+          className="rounded p-1 text-slate-500 hover:bg-[#1b2334] hover:text-[#8db2ff]"
+        >
+          <BookOpen className="h-3.5 w-3.5" />
+        </button>
+        <button
+          title="单文件检视"
+          onClick={onReviewFile}
+          className="rounded p-1 text-slate-500 hover:bg-[#1b2334] hover:text-[#8db2ff]"
+        >
+          <SearchCode className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      {!collapsed && (
+        <div className="grid gap-4" style={{ gridTemplateColumns: 'minmax(0, 1.35fr) minmax(360px, 0.85fr)' }}>
+          {/* 左：代码 Diff */}
+          <DiffViewer
+            file={file}
+            layout={diffLayout}
+            activeAnchor={activeAnchor}
+            remoteComments={remoteComments}
+            onLineSelect={onLineSelect}
+            onCodeLineClick={handleCodeLineClick}
+          />
+          {/* 右：导读与检视堆叠 */}
+          <FileCardsColumn
+            filePath={file.path}
+            explanations={explanations}
+            comments={comments}
+            onUpdateComment={onUpdateComment}
+            onDeleteComment={onDeleteComment}
+          />
+        </div>
+      )}
+    </section>
+  );
+}

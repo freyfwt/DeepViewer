@@ -1,0 +1,366 @@
+import { useEffect, useRef, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { ArrowRight, ExternalLink, FileText, RefreshCw, Sparkles } from 'lucide-react';
+import type { PrDetailMeta, PrSummary, RemotePrComment, SummaryLang } from '@deepviewer/shared';
+import { api, cancelTask, consumeSsePost } from '../lib/api.js';
+import { qk } from '../lib/query-keys.js';
+import { useWorkbenchStore, applyTaskEvent } from '../stores/workbench.store.js';
+
+interface OverviewResponse {
+  meta: PrDetailMeta;
+  summaries: Partial<Record<SummaryLang, PrSummary>>;
+  remoteComments: RemotePrComment[];
+  draftSummary: string;
+}
+
+export function PrOverviewPage() {
+  const { repoId, prNumber } = useParams<{ repoId: string; prNumber: string }>();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const [lang, setLang] = useState<SummaryLang>('zh');
+  const [summaryError, setSummaryError] = useState<string | null>(null);
+  const setRunningTask = useWorkbenchStore((s) => s.setRunningTask);
+  const updateRunningTask = useWorkbenchStore((s) => s.updateRunningTask);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const overviewQuery = useQuery({
+    queryKey: qk.prOverview(repoId ?? '', Number(prNumber)),
+    queryFn: () => api<OverviewResponse>(`/api/prs/${repoId}/${prNumber}`),
+    enabled: Boolean(repoId && prNumber),
+  });
+
+  const meta = overviewQuery.data?.meta;
+  const summary = overviewQuery.data?.summaries?.[lang] ?? null;
+  const summaries = overviewQuery.data?.summaries ?? {};
+
+  // !worktreeReady 时自动触发同步并展示进度
+  const syncMutation = useMutation({
+    mutationFn: async () => {
+      const controller = new AbortController();
+      abortRef.current = controller;
+      setRunningTask('sync', {
+        message: '准备同步...',
+        current: 0,
+        total: 3,
+        abortController: controller,
+      });
+      await consumeSsePost(
+        `/api/prs/${repoId}/${prNumber}/sync`,
+        {},
+        {
+          onEvent: (event) => {
+            applyTaskEvent('sync', event, { setRunningTask, updateRunningTask }, controller);
+          },
+          onError: (err) => setSummaryError(err.message),
+        },
+        controller.signal,
+      );
+      setRunningTask('sync', null);
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: qk.prOverview(repoId ?? '', Number(prNumber)) });
+    },
+  });
+
+  useEffect(() => {
+    if (meta && !meta.worktreeReady && !syncMutation.isPending) {
+      syncMutation.mutate();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [meta?.worktreeReady, meta?.id]);
+
+  // 生成摘要（SSE 流式）
+  const generateSummary = useMutation({
+    mutationFn: async ({ lang: targetLang, force }: { lang: SummaryLang; force?: boolean }) => {
+      setSummaryError(null);
+      const controller = new AbortController();
+      abortRef.current = controller;
+      setRunningTask('summary', {
+        message: '准备生成摘要...',
+        current: 0,
+        total: 0,
+        abortController: controller,
+      });
+      await consumeSsePost(
+        `/api/prs/${repoId}/${prNumber}/summary`,
+        { lang: targetLang, force: Boolean(force) },
+        {
+          onEvent: (event) => {
+            applyTaskEvent('summary', event, { setRunningTask, updateRunningTask }, controller);
+            if (event.type === 'pr_summary') {
+              // 原地热更新缓存，避免闪烁
+              queryClient.setQueryData<OverviewResponse>(
+                qk.prOverview(repoId ?? '', Number(prNumber)),
+                (old) => {
+                  if (!old) return old;
+                  return { ...old, summaries: { ...old.summaries, [targetLang]: event.summary } };
+                },
+              );
+            }
+          },
+          onError: (err) => setSummaryError(err.message),
+        },
+        controller.signal,
+      );
+      setRunningTask('summary', null);
+    },
+  });
+
+  const runningSummary = useWorkbenchStore((s) => s.runningTasks['summary']);
+  const runningSync = useWorkbenchStore((s) => s.runningTasks['sync']);
+
+  if (overviewQuery.isLoading) {
+    return <div className="flex h-full items-center justify-center text-sm text-slate-500">加载中...</div>;
+  }
+  if (overviewQuery.isError || !meta) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-3">
+        <p className="text-sm text-red-400">{(overviewQuery.error as Error)?.message ?? '加载失败'}</p>
+        <button
+          className="rounded-md border border-[#2a3247] px-3 py-1.5 text-sm text-slate-300"
+          onClick={() => overviewQuery.refetch()}
+        >
+          重试
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="h-full overflow-y-auto">
+      <div className="mx-auto max-w-4xl px-6 py-6">
+        {/* 头部信息卡 */}
+        <div className="rounded-lg border border-[#1e2536] bg-[#121826] p-5">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <h1 className="text-lg font-semibold text-slate-100">
+                <span className="mono mr-2 text-slate-400">#{meta.prNumber}</span>
+                {meta.title}
+              </h1>
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                <span
+                  className={`rounded px-1.5 py-0.5 ${
+                    meta.state === 'open'
+                      ? 'bg-emerald-500/15 text-emerald-400'
+                      : meta.state === 'merged'
+                        ? 'bg-purple-500/15 text-purple-400'
+                        : 'bg-red-500/15 text-red-400'
+                  }`}
+                >
+                  {meta.state === 'open' ? 'Open' : meta.state === 'merged' ? 'Merged' : 'Closed'}
+                </span>
+                <span className="mono">
+                  {meta.headRef} → {meta.baseRef}
+                </span>
+                <span>{meta.commitsCount} commits</span>
+                <span>{meta.changedFilesCount} files</span>
+                <span className="text-emerald-500">+{meta.additions}</span>
+                <span className="text-red-500">-{meta.deletions}</span>
+                <span>作者 {meta.author}</span>
+                <a
+                  href={meta.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex items-center gap-1 text-[#6ea8fe] hover:underline"
+                >
+                  在 GitHub 打开 <ExternalLink className="h-3 w-3" />
+                </a>
+              </div>
+            </div>
+            <button
+              onClick={() => navigate(`/repos/${repoId}/pr/${prNumber}/detail`)}
+              className="flex shrink-0 items-center gap-2 rounded-lg bg-[#3b62d9] px-4 py-2.5 text-sm font-medium text-white hover:bg-[#4a72e8]"
+            >
+              进入详情分析 <ArrowRight className="h-4 w-4" />
+            </button>
+          </div>
+
+          {/* 缓存与同步状态条 */}
+          <div className="mt-4 border-t border-[#1e2536] pt-3 text-xs">
+            {!meta.worktreeReady && !runningSync && (
+              <button
+                onClick={() => syncMutation.mutate()}
+                className="flex items-center gap-1.5 text-slate-400 hover:text-slate-200"
+              >
+                <RefreshCw className="h-3.5 w-3.5" /> 本地缓存未就绪，点击同步（Clone → Fetch → Checkout）
+              </button>
+            )}
+            {runningSync && (
+              <div className="text-slate-400">
+                <div className="flex items-center gap-2">
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                  {runningSync.message || '同步中...'} ({runningSync.current}/{runningSync.total})
+                  <button
+                    className="text-red-400 hover:text-red-300"
+                    onClick={() => cancelTask(runningSync)}
+                  >
+                    取消
+                  </button>
+                </div>
+                {runningSync.lastToolCall && (
+                  <p className="mono mt-1 text-[11px] text-slate-600">{runningSync.lastToolCall}</p>
+                )}
+              </div>
+            )}
+            {meta.worktreeReady && meta.localStatus.hasNewCommits && (
+              <div className="flex items-center justify-between rounded-md bg-amber-500/10 px-3 py-2 text-amber-400">
+                <span>检测到 PR 有新提交（本地缓存基于旧 Commit），点击同步最新代码</span>
+                <button
+                  onClick={() => syncMutation.mutate()}
+                  className="rounded bg-amber-500/20 px-2 py-1 text-amber-300 hover:bg-amber-500/30"
+                >
+                  同步到最新提交
+                </button>
+              </div>
+            )}
+            {meta.worktreeReady && !meta.localStatus.hasNewCommits && (
+              <p className="text-slate-600">本地缓存已就绪（{meta.worktreeHeadSha?.slice(0, 8)}）</p>
+            )}
+          </div>
+        </div>
+
+        {/* AI 概括栏 */}
+        <div className="mt-4 rounded-lg border border-[#1e2536] bg-[#121826] p-5">
+          <div className="mb-4 flex items-center justify-between">
+            <h2 className="flex items-center gap-2 text-[15px] font-medium text-slate-200">
+              <Sparkles className="h-4 w-4 text-[#8db2ff]" /> AI 概括
+            </h2>
+            <div className="flex items-center gap-2">
+              <div className="flex rounded-md border border-[#2a3247] p-0.5 text-xs">
+                {(
+                  [
+                    ['zh', '中文'],
+                    ['en', 'English'],
+                    ['bilingual', '双语'],
+                  ] as Array<[SummaryLang, string]>
+                ).map(([value, label]) => (
+                  <button
+                    key={value}
+                    onClick={() => {
+                      setLang(value);
+                      if (!summaries[value]) generateSummary.mutate({ lang: value, force: false });
+                    }}
+                    className={`rounded px-2 py-1 ${
+                      lang === value ? 'bg-[#263145] text-white' : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {label}
+                    {summaries[value] && <span className="ml-1 text-emerald-500">✓</span>}
+                  </button>
+                ))}
+              </div>
+              <button
+                onClick={() => generateSummary.mutate({ lang, force: Boolean(summaries[lang]) })}
+                disabled={Boolean(runningSummary)}
+                className="flex items-center gap-1 rounded-md border border-[#2a3247] px-2.5 py-1 text-xs text-slate-300 hover:border-[#3d4a6b] disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3 w-3 ${runningSummary ? 'animate-spin' : ''}`} />
+                {summaries[lang] ? '重新生成' : '生成摘要'}
+              </button>
+            </div>
+          </div>
+
+          {summaryError && (
+            <p className="mb-3 rounded-md bg-red-500/10 px-3 py-2 text-xs text-red-400">{summaryError}</p>
+          )}
+
+          {runningSummary && (
+            <div className="mb-3 rounded-md bg-[#161c2a] px-3 py-2 text-xs text-slate-400">
+              <div className="flex items-center gap-2">
+                <RefreshCw className="h-3 w-3 animate-spin" />
+                {runningSummary.message}
+                <button
+                  className="text-red-400 hover:text-red-300"
+                  onClick={() => cancelTask(runningSummary)}
+                >
+                  取消
+                </button>
+              </div>
+              {runningSummary.lastToolCall && (
+                <p className="mono mt-1 text-[11px] text-slate-600">🔍 {runningSummary.lastToolCall}</p>
+              )}
+            </div>
+          )}
+
+          {summary ? (
+            <div className="space-y-4 text-sm">
+              <section>
+                <h3 className="mb-1 text-xs font-medium uppercase tracking-wide text-slate-500">
+                  PR 动机 · Why
+                </h3>
+                <div className="md-body whitespace-pre-wrap text-slate-200">{summary.motivation}</div>
+              </section>
+              <section>
+                <h3 className="mb-1 text-xs font-medium uppercase tracking-wide text-slate-500">
+                  核心修改点 · What
+                </h3>
+                <ul className="list-disc space-y-1 pl-5 text-slate-200">
+                  {summary.keyChanges.map((change, i) => (
+                    <li key={i}>{change}</li>
+                  ))}
+                </ul>
+              </section>
+              <section>
+                <h3 className="mb-1 text-xs font-medium uppercase tracking-wide text-slate-500">
+                  影响与风险 · Impact
+                </h3>
+                <div className="md-body whitespace-pre-wrap text-slate-200">{summary.impact}</div>
+              </section>
+            </div>
+          ) : (
+            !runningSummary && (
+              <p className="py-4 text-center text-sm text-slate-500">
+                该语言尚未生成摘要，点击「生成摘要」让 AI 阅读整个 PR 后总结
+              </p>
+            )
+          )}
+        </div>
+
+        {/* 建议阅读顺序 */}
+        {summary && summary.readingOrder.length > 0 && (
+          <div className="mt-4 rounded-lg border border-[#1e2536] bg-[#121826] p-5">
+            <h2 className="mb-3 flex items-center gap-2 text-[15px] font-medium text-slate-200">
+              <FileText className="h-4 w-4 text-[#8db2ff]" /> 建议阅读顺序
+            </h2>
+            <ol className="space-y-1.5">
+              {summary.readingOrder.map((item, idx) => {
+                const diffFile = meta;
+                void diffFile;
+                return (
+                  <li key={item.filePath}>
+                    <Link
+                      to={`/repos/${repoId}/pr/${prNumber}/detail?file=${encodeURIComponent(item.filePath)}`}
+                      className="group flex items-start gap-2.5 rounded-md p-2 hover:bg-[#1a2132]"
+                    >
+                      <span className="mono mt-0.5 text-xs text-slate-600">{idx + 1}.</span>
+                      <span
+                        className={`mt-0.5 rounded px-1.5 py-0.5 text-[11px] ${
+                          item.category === 'core'
+                            ? 'bg-[#3b62d9]/20 text-[#8db2ff]'
+                            : item.category === 'test'
+                              ? 'bg-emerald-500/15 text-emerald-400'
+                              : item.category === 'docs'
+                                ? 'bg-slate-500/20 text-slate-400'
+                                : 'bg-amber-500/15 text-amber-400'
+                        }`}
+                      >
+                        {item.category}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="mono truncate text-[13px] text-slate-200 group-hover:text-white">
+                          {item.filePath}
+                        </p>
+                        <p className="text-xs text-slate-500">{item.reason}</p>
+                      </div>
+                    </Link>
+                  </li>
+                );
+              })}
+            </ol>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

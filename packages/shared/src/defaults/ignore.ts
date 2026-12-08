@@ -1,0 +1,43 @@
+// 默认忽略文件规则（lockfile、自动生成代码、构建产物、二进制等）
+export const DEFAULT_IGNORE_PATTERNS: string[] = [
+  '**/package-lock.json',
+  '**/pnpm-lock.yaml',
+  '**/yarn.lock',
+  '**/Cargo.lock',
+  '**/go.sum',
+  '**/poetry.lock',
+  '**/*.min.js',
+  '**/*.min.css',
+  '**/*.map',
+  '**/dist/**',
+  '**/build/**',
+  '**/*.pb.go',
+  '**/*_pb2.py',
+  '**/*.snap',
+  '**/*.svg',
+  '**/*.png',
+  '**/*.jpg',
+  '**/*.jpeg',
+  '**/*.gif',
+  '**/*.ico',
+  '**/*.pdf',
+];
+
+// 命中即默认走文件级简明导读（非业务代码：测试/文档/配置）
+export const DEFAULT_NON_BUSINESS_PATTERNS: string[] = [
+  '**/*.test.*',
+  '**/*.spec.*',
+  '**/__tests__/**',
+  '**/tests/**',
+  '**/test/**',
+  '**/*.md',
+  '**/*.mdx',
+  '**/docs/**',
+  '**/.github/**',
+  '**/*.json',
+  '**/*.yaml',
+  '**/*.yml',
+  '**/*.toml',
+  '**/Dockerfile*',
+  '**/Makefile',
+];

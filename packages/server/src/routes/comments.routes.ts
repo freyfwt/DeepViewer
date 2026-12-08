@@ -1,0 +1,354 @@
+import { Hono } from 'hono';
+import { z } from 'zod';
+import {
+  CreateManualCommentInputSchema,
+  PatchCommentInputSchema,
+  PublishReviewInputSchema,
+} from '@deepviewer/shared';
+import { getRepo } from '../db/repositories/repos.repo.js';
+import { requirePrByNumber } from '../db/repositories/prs.repo.js';
+import {
+  createComment,
+  getCommentById,
+  updateComment,
+  deleteComment,
+  listComments,
+  listThreads,
+  addThreadMsg,
+  saveDraftSummary,
+} from '../db/repositories/comments.repo.js';
+import { getSettings } from '../db/repositories/settings.repo.js';
+import { resolveProviderWithKey } from '../db/repositories/providers.repo.js';
+import { validateAndClampAnchor } from '../git/line-validator.js';
+import { computeMergeBase } from '../services/pr-sync.service.js';
+import { parseGitDiff } from '../git/diff-parser.js';
+import { publishPrReview } from '../services/review-publish.service.js';
+import { runSseTask } from '../services/task-registry.js';
+import { getAgentProvider } from '../agent/registry.js';
+import type { ResolvedProviderConfig } from '../agent/types.js';
+import { validationError, notFoundError, AppError } from '../errors.js';
+
+export const commentsRoutes = new Hono();
+
+function loadRepo(repoId: string) {
+  const repo = getRepo(repoId);
+  if (!repo) throw notFoundError('仓库不存在');
+  return repo;
+}
+
+// ---------- 人工划行新建意见 ----------
+
+commentsRoutes.post('/api/prs/:repoId/:prNumber/comments', async (c) => {
+  const repo = loadRepo(c.req.param('repoId'));
+  const prNumber = Number(c.req.param('prNumber'));
+  const prRow = requirePrByNumber(repo.id, prNumber);
+  const body = await c.req.json().catch(() => null);
+  const parsed = CreateManualCommentInputSchema.safeParse(body);
+  if (!parsed.success) {
+    throw validationError('检视意见格式不正确', parsed.error.issues);
+  }
+  const input = parsed.data;
+
+  // 人工意见同样过行号校验
+  const diffFiles = await loadDiffFiles(repo, prRow);
+  const anchor = validateAndClampAnchor(diffFiles, {
+    filePath: input.filePath,
+    side: input.side,
+    startLine: input.startLine,
+    endLine: input.endLine,
+  });
+
+  const comment = createComment({
+    prId: prRow.id,
+    headSha: prRow.headSha,
+    filePath: input.filePath,
+    anchorType: anchor.anchorType,
+    side: anchor.side,
+    startLine: anchor.startLine,
+    endLine: anchor.endLine,
+    severity: input.severity,
+    source: 'manual',
+    title: input.title,
+    body: input.body,
+    lineAdjustedNote: anchor.lineAdjustedNote,
+  });
+  return c.json(comment, 201);
+});
+
+// ---------- 编辑 / 勾选 / 删除 ----------
+
+commentsRoutes.patch('/api/comments/:id', async (c) => {
+  const id = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = PatchCommentInputSchema.safeParse(body);
+  if (!parsed.success) {
+    throw validationError('编辑内容不正确', parsed.error.issues);
+  }
+  const existing = getCommentById(id);
+  if (!existing) throw notFoundError('检视意见不存在');
+  return c.json(updateComment(id, parsed.data));
+});
+
+commentsRoutes.post('/api/prs/:repoId/:prNumber/comments/batch-select', async (c) => {
+  const repo = loadRepo(c.req.param('repoId'));
+  const prNumber = Number(c.req.param('prNumber'));
+  const prRow = requirePrByNumber(repo.id, prNumber);
+  const body = (await c.req.json().catch(() => ({}))) as {
+    selected?: boolean;
+    onlyValid?: boolean;
+  };
+  const selected = body.selected === true;
+  const all = listComments(prRow.id, prRow.headSha);
+  let updatedCount = 0;
+  for (const comment of all) {
+    if (comment.publishedReviewId) continue; // 已发布不可再改勾选
+    if (body.onlyValid && (comment.isOutdated || comment.anchorType === 'file')) {
+      // onlyValid：跳过过期意见（文件级意见可参与全选，此处仅排除过期）
+      if (comment.isOutdated) continue;
+    }
+    if (comment.selectedForPublish !== selected) {
+      updateComment(comment.id, { selectedForPublish: selected });
+      updatedCount += 1;
+    }
+  }
+  return c.json({ updatedCount });
+});
+
+commentsRoutes.delete('/api/comments/:id', (c) => {
+  const id = c.req.param('id');
+  const existing = getCommentById(id);
+  if (!existing) throw notFoundError('检视意见不存在');
+  deleteComment(id);
+  return c.json({ deleted: true });
+});
+
+// ---------- AI 讨论抽屉 ----------
+
+commentsRoutes.get('/api/comments/:id/threads', (c) => {
+  const id = c.req.param('id');
+  const existing = getCommentById(id);
+  if (!existing) throw notFoundError('检视意见不存在');
+  return c.json(listThreads(id));
+});
+
+const discussBodySchema = z.object({
+  message: z.string().min(1),
+  providerId: z.string().optional(),
+});
+
+commentsRoutes.post('/api/comments/:id/discuss', async (c) => {
+  const id = c.req.param('id');
+  const comment = getCommentById(id);
+  if (!comment) throw notFoundError('检视意见不存在');
+  const body = await c.req.json().catch(() => null);
+  const parsed = discussBodySchema.safeParse(body);
+  if (!parsed.success) throw validationError('message 不能为空', parsed.error.issues);
+
+  return runSseTask(c, 'discuss', async ({ signal, emit, taskId }) => {
+    const settings = getSettings();
+    const providerResolved = resolveProviderWithKey(
+      parsed.data.providerId ?? settings.defaultReviewProviderId ?? '',
+    );
+    if (!providerResolved) {
+      throw new AppError(400, 'LLM_PROVIDER_NOT_CONFIGURED', '尚未配置检视/讨论模型');
+    }
+    const providerConfig: ResolvedProviderConfig = {
+      ...providerResolved.config,
+      apiKey: providerResolved.apiKey,
+    };
+    const { ctx, history } = await buildDiscussContext(comment);
+    // 1. 落库用户消息
+    addThreadMsg({ commentId: comment.id, role: 'user', content: parsed.data.message });
+    // 2. 调 Agent（带只读工具），流式推送
+    const agent = getAgentProvider(providerConfig.kind);
+    const events = agent.runTask(
+      providerConfig,
+      { kind: 'comment_discuss', ctx, comment, history, userMessage: parsed.data.message },
+      signal,
+    );
+    let content = '';
+    let suggestedRevision: { title: string; body: string } | null = null;
+    const toolTraces: Array<{ tool: string; summary: string }> = [];
+    for await (const event of events) {
+      if (event.type === 'text_delta') {
+        content += event.delta;
+        await emit({ type: 'text_delta', taskId, delta: event.delta });
+      } else if (event.type === 'tool_call') {
+        toolTraces.push({ tool: event.tool, summary: event.summary });
+        await emit({ type: 'tool_call', taskId, tool: event.tool, summary: event.summary });
+      } else if (event.type === 'result') {
+        const payload = event.payload as {
+          content: string;
+          suggestedRevision: { title: string; body: string } | null;
+          toolTraces?: Array<{ tool: string; summary: string }>;
+        };
+        content = payload.content || content;
+        suggestedRevision = payload.suggestedRevision;
+        if (payload.toolTraces) toolTraces.push(...payload.toolTraces);
+      }
+    }
+    // 3. 完整回复落库并推送
+    const assistantMsg = addThreadMsg({
+      commentId: comment.id,
+      role: 'assistant',
+      content,
+      suggestedRevision,
+      toolTraces,
+    });
+    await emit({ type: 'discussion_message', taskId, message: assistantMsg });
+  });
+});
+
+// ---------- 总结所有意见（SSE） ----------
+
+const summarizeBodySchema = z.object({
+  commentIds: z.array(z.string()).optional(),
+  providerId: z.string().optional(),
+});
+
+commentsRoutes.post('/api/prs/:repoId/:prNumber/summarize-review', async (c) => {
+  const repo = loadRepo(c.req.param('repoId'));
+  const prNumber = Number(c.req.param('prNumber'));
+  const prRow = requirePrByNumber(repo.id, prNumber);
+  const body = await c.req.json().catch(() => ({}));
+  const parsed = summarizeBodySchema.safeParse(body);
+  if (!parsed.success) throw validationError('参数不正确', parsed.error.issues);
+
+  return runSseTask(c, 'reviewSummary', async ({ signal, emit, taskId }) => {
+    const settings = getSettings();
+    const providerResolved = resolveProviderWithKey(
+      parsed.data.providerId ?? settings.defaultReviewProviderId ?? '',
+    );
+    if (!providerResolved) {
+      throw new AppError(400, 'LLM_PROVIDER_NOT_CONFIGURED', '尚未配置检视/讨论模型');
+    }
+    const providerConfig: ResolvedProviderConfig = {
+      ...providerResolved.config,
+      apiKey: providerResolved.apiKey,
+    };
+
+    const all = listComments(prRow.id, prRow.headSha);
+    let selected = all.filter((cm) => cm.selectedForPublish && !cm.isOutdated && !cm.publishedReviewId);
+    if (parsed.data.commentIds && parsed.data.commentIds.length > 0) {
+      const idSet = new Set(parsed.data.commentIds);
+      selected = all.filter((cm) => idSet.has(cm.id));
+    }
+    if (selected.length === 0) {
+      throw new AppError(400, 'VALIDATION_ERROR', '当前没有已勾选的检视意见，请先勾选意见或指定 commentIds');
+    }
+
+    const ctx = await buildPrCtx(repo, prRow);
+    const agent = getAgentProvider(providerConfig.kind);
+    const events = agent.runTask(
+      providerConfig,
+      { kind: 'review_summary', ctx, selectedComments: selected, customPrompt: settings.prompts.reviewSummaryPrompt },
+      signal,
+    );
+    let summaryBody = '';
+    for await (const event of events) {
+      if (event.type === 'text_delta') {
+        summaryBody += event.delta;
+        await emit({ type: 'text_delta', taskId, delta: event.delta });
+      } else if (event.type === 'result') {
+        const payload = event.payload as { content: string };
+        summaryBody = payload.content || summaryBody;
+      }
+    }
+    saveDraftSummary(prRow.id, prRow.headSha, summaryBody);
+    await emit({ type: 'review_summary', taskId, summaryBody });
+  });
+});
+
+// ---------- 手动编辑顶层总结 ----------
+
+commentsRoutes.put('/api/prs/:repoId/:prNumber/draft-summary', async (c) => {
+  const repo = loadRepo(c.req.param('repoId'));
+  const prNumber = Number(c.req.param('prNumber'));
+  const prRow = requirePrByNumber(repo.id, prNumber);
+  const body = (await c.req.json().catch(() => null)) as { summaryBody?: string } | null;
+  if (typeof body?.summaryBody !== 'string') {
+    throw validationError('summaryBody 必须为字符串');
+  }
+  saveDraftSummary(prRow.id, prRow.headSha, body.summaryBody);
+  return c.json({ summaryBody: body.summaryBody });
+});
+
+// ---------- 发布 Review ----------
+
+commentsRoutes.post('/api/prs/:repoId/:prNumber/publish-review', async (c) => {
+  const repoId = c.req.param('repoId');
+  const prNumber = Number(c.req.param('prNumber'));
+  const body = await c.req.json().catch(() => null);
+  const parsed = PublishReviewInputSchema.safeParse(body);
+  if (!parsed.success) {
+    throw validationError('发布参数不正确', parsed.error.issues);
+  }
+  const result = await publishPrReview(repoId, prNumber, parsed.data);
+  return c.json(result);
+});
+
+// ---------- 本地辅助 ----------
+
+import { pullRequests } from '../db/schema.js';
+import { eq } from 'drizzle-orm';
+import { getDb } from '../db/client.js';
+import {
+  getWorktreeDir,
+  requireCacheDir,
+  getBareRepoDir,
+} from '../git/cache-manager.js';
+import { rowToDetailMeta, type PullRequestRow } from '../db/repositories/prs.repo.js';
+import type { PrContext } from '../agent/types.js';
+import type { ReviewComment, WatchedRepo } from '@deepviewer/shared';
+
+function getRepoByPrId(prId: string): { repo: WatchedRepo; pr: PullRequestRow } {
+  const pr = getDb().select().from(pullRequests).where(eq(pullRequests.id, prId)).get() as
+    | PullRequestRow
+    | undefined;
+  if (!pr) throw notFoundError('PR 不存在');
+  const repo = getRepo(pr.repoId);
+  if (!repo) throw notFoundError('仓库不存在');
+  return { repo, pr };
+}
+
+async function loadDiffFiles(
+  repo: WatchedRepo,
+  prRow: { baseSha: string; headSha: string },
+) {
+  const settings = getSettings();
+  const cacheDir = requireCacheDir(settings.cacheDir);
+  const bareDir = getBareRepoDir(cacheDir, repo.host, repo.owner, repo.repo);
+  const mergeBaseSha = await computeMergeBase(bareDir, prRow.baseSha, prRow.headSha);
+  return parseGitDiff(bareDir, mergeBaseSha, prRow.headSha, {
+    ignorePatterns: settings.ignorePatterns,
+    nonBusinessPatterns: settings.nonBusinessPatterns,
+  });
+}
+
+async function buildPrCtx(repo: WatchedRepo, pr: PullRequestRow): Promise<PrContext> {
+  const settings = getSettings();
+  const cacheDir = requireCacheDir(settings.cacheDir);
+  const bareDir = getBareRepoDir(cacheDir, repo.host, repo.owner, repo.repo);
+  const worktreeDir = getWorktreeDir(cacheDir, repo.host, repo.owner, repo.repo, pr.prNumber);
+  const mergeBaseSha = await computeMergeBase(bareDir, pr.baseSha, pr.headSha);
+  const diffFiles = await parseGitDiff(bareDir, mergeBaseSha, pr.headSha, {
+    ignorePatterns: settings.ignorePatterns,
+    nonBusinessPatterns: settings.nonBusinessPatterns,
+  });
+  return {
+    prMeta: rowToDetailMeta(pr, repo.id),
+    worktreeDir,
+    bareDir,
+    baseSha: pr.baseSha,
+    mergeBaseSha,
+    headSha: pr.headSha,
+    diffFiles,
+  };
+}
+
+async function buildDiscussContext(comment: ReviewComment) {
+  const { repo, pr } = getRepoByPrId(comment.prId);
+  const ctx = await buildPrCtx(repo, pr);
+  return { ctx, history: listThreads(comment.id) };
+}
+

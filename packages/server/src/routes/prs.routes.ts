@@ -1,0 +1,152 @@
+import { Hono } from 'hono';
+import path from 'node:path';
+import { getSettings } from '../db/repositories/settings.repo.js';
+import { getRepo } from '../db/repositories/repos.repo.js';
+import {
+  getPrByNumber,
+  requirePrByNumber,
+  rowToDetailMeta,
+  listSummaries,
+  upsertPr,
+} from '../db/repositories/prs.repo.js';
+import { listComments, getDraft } from '../db/repositories/comments.repo.js';
+import { listByPrHead as listExplanations } from '../db/repositories/explanations.repo.js';
+import { githubProvider } from '../host/provider-instance.js';
+import { resolveGithubTokenWithFallback } from '../host/github-auth.js';
+import { runSseTask } from '../services/task-registry.js';
+import { syncPrWorktree, computeMergeBase } from '../services/pr-sync.service.js';
+import { parseGitDiff } from '../git/diff-parser.js';
+import { requireCacheDir } from '../git/cache-manager.js';
+import { notFoundError, AppError } from '../errors.js';
+
+export const prsRoutes = new Hono();
+
+function loadRepo(repoId: string) {
+  const repo = getRepo(repoId);
+  if (!repo) throw notFoundError('仓库不存在');
+  return repo;
+}
+
+/** 概览页与详情页主数据接口 */
+prsRoutes.get('/api/prs/:repoId/:prNumber', async (c) => {
+  const repo = loadRepo(c.req.param('repoId'));
+  const prNumber = Number(c.req.param('prNumber'));
+  if (!Number.isInteger(prNumber)) throw notFoundError('PR 编号不合法');
+
+  const existingRow = getPrByNumber(repo.id, prNumber);
+
+  // 若远端可达则刷新元信息（首次访问未入库 PR 直接从 GitHub 拉取落库；已有本地缓存时远端失败回退本地）
+  let remoteError: unknown = null;
+  try {
+    const remote = await githubProvider.getPullRequest(repo.owner, repo.repo, prNumber);
+    upsertPr(repo.id, {
+      prNumber: remote.prNumber,
+      title: remote.title,
+      body: remote.body,
+      state: remote.state,
+      isDraft: remote.isDraft,
+      author: remote.author,
+      authorAvatarUrl: remote.authorAvatarUrl,
+      headRef: remote.headRef,
+      baseRef: remote.baseRef,
+      headSha: remote.headSha,
+      baseSha: remote.baseSha,
+      url: remote.url,
+      createdAt: remote.createdAt,
+      updatedAt: remote.updatedAt,
+      commitsCount: remote.commitsCount,
+      changedFilesCount: remote.changedFilesCount,
+      additions: remote.additions,
+      deletions: remote.deletions,
+    });
+  } catch (err) {
+    remoteError = err;
+  }
+
+  if (!existingRow && remoteError) {
+    throw remoteError;
+  }
+
+  // 已有远程评论（尽力而为，失败不阻塞概览）
+  let remoteComments: Awaited<ReturnType<typeof githubProvider.listPullRequestComments>> = [];
+  try {
+    remoteComments = await githubProvider.listPullRequestComments(repo.owner, repo.repo, prNumber);
+  } catch {
+    remoteComments = [];
+  }
+
+  const freshRow = requirePrByNumber(repo.id, prNumber);
+  const draft = getDraft(freshRow.id, freshRow.headSha);
+  return c.json({
+    meta: rowToDetailMeta(freshRow, repo.id),
+    summaries: listSummaries(freshRow.id),
+    remoteComments,
+    draftSummary: draft?.summaryBody ?? '',
+  });
+});
+
+/** SSE：Bare Repo Fetch + Worktree 检出实时进度 */
+prsRoutes.post('/api/prs/:repoId/:prNumber/sync', async (c) => {
+  const repoId = c.req.param('repoId');
+  const prNumber = Number(c.req.param('prNumber'));
+  const body = (await c.req.json().catch(() => ({}))) as { force?: boolean };
+  return runSseTask(c, 'sync', async ({ signal, emit, taskId }) => {
+    let lastStats = '';
+    const result = await syncPrWorktree({
+      repoId,
+      prNumber,
+      force: body.force,
+      signal,
+      onProgress: async (info) => {
+        await emit({
+          type: 'progress',
+          taskId,
+          stage: info.stage,
+          current: info.current,
+          total: info.total,
+          message: info.message,
+        });
+      },
+    });
+    lastStats = `同步完成：复用 ${result.explanationsInherited} 个文件导读缓存；${result.commentsMigrated} 条意见保留；${result.commentsOutdated} 条旧意见标记过期`;
+    await emit({
+      type: 'progress',
+      taskId,
+      stage: 'done',
+      current: 3,
+      total: 3,
+      message: lastStats,
+    });
+  });
+});
+
+/** 本地解析的结构化 Diff + 合法行号范围 + 已有分析数据 */
+prsRoutes.get('/api/prs/:repoId/:prNumber/diff', async (c) => {
+  const repo = loadRepo(c.req.param('repoId'));
+  const prNumber = Number(c.req.param('prNumber'));
+  const prRow = requirePrByNumber(repo.id, prNumber);
+  if (!prRow.worktreeHeadSha) {
+    throw new AppError(409, 'CONFLICT', '本地 Worktree 尚未就绪，请先同步 PR');
+  }
+  const settings = getSettings();
+  const bareDir = path.join(
+    requireCacheDir(settings.cacheDir),
+    'repos',
+    repo.host,
+    repo.owner,
+    `${repo.repo}.git`,
+  );
+  const activeSha = prRow.worktreeHeadSha;
+  const mergeBaseSha = await computeMergeBase(bareDir, prRow.baseSha, activeSha);
+  const files = await parseGitDiff(bareDir, mergeBaseSha, activeSha, {
+    ignorePatterns: settings.ignorePatterns,
+    nonBusinessPatterns: settings.nonBusinessPatterns,
+  });
+  return c.json({
+    headSha: activeSha,
+    mergeBaseSha,
+    files,
+    explanations: listExplanations(prRow.id, activeSha),
+    comments: listComments(prRow.id, activeSha),
+  });
+});

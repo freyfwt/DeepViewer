@@ -1,0 +1,97 @@
+@import 'tailwindcss';
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  font-family:
+    'Inter',
+    -apple-system,
+    BlinkMacSystemFont,
+    'Segoe UI',
+    'PingFang SC',
+    'Hiragino Sans GB',
+    'Microsoft YaHei',
+    sans-serif;
+  background-color: #0d1017;
+  color: #e2e8f0;
+  font-size: 14px;
+}
+
+code,
+pre,
+.mono {
+  font-family: 'JetBrains Mono', 'SF Mono', Menlo, Monaco, 'Courier New', monospace;
+}
+
+/* 细滚动条 */
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-thumb {
+  background: #2a3040;
+  border-radius: 4px;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: #3a4254;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Markdown 渲染基础样式 */
+.md-body h1,
+.md-body h2,
+.md-body h3 {
+  font-weight: 600;
+  margin: 0.6em 0 0.3em;
+}
+.md-body p {
+  margin: 0.35em 0;
+  line-height: 1.6;
+}
+.md-body ul,
+.md-body ol {
+  margin: 0.35em 0;
+  padding-left: 1.4em;
+  list-style: disc;
+}
+.md-body ol {
+  list-style: decimal;
+}
+.md-body code {
+  background: #1b2130;
+  border-radius: 4px;
+  padding: 0.1em 0.35em;
+  font-size: 0.92em;
+}
+.md-body pre {
+  background: #131824;
+  border: 1px solid #232b3d;
+  border-radius: 6px;
+  padding: 0.6em 0.8em;
+  overflow-x: auto;
+  margin: 0.5em 0;
+}
+.md-body pre code {
+  background: transparent;
+  padding: 0;
+}
+.md-body blockquote {
+  border-left: 3px solid #3a4254;
+  margin: 0.4em 0;
+  padding-left: 0.8em;
+  color: #94a3b8;
+}
+.md-body a {
+  color: #6ea8fe;
+}

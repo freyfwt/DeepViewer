@@ -1,0 +1,60 @@
+import { useState } from 'react';
+import { BookOpen, AlignStartVertical } from 'lucide-react';
+import type { ExplanationBlock } from '@deepviewer/shared';
+import { Markdown, cn } from '../ui/base.js';
+
+export interface ExplanationCardProps {
+  block: ExplanationBlock;
+  filePath: string;
+  active: boolean;
+  onActivate: () => void;
+}
+
+export function ExplanationCard({ block, filePath, active, onActivate }: ExplanationCardProps) {
+  const [expanded, setExpanded] = useState(true);
+  return (
+    <div
+      onClick={onActivate}
+      className={cn(
+        'cursor-pointer rounded-lg border bg-[#141a28] transition-colors',
+        active ? 'border-[#3b62d9] shadow-[0_0_0_1px_#3b62d9]' : 'border-[#2a3247] hover:border-[#3d4a6b]',
+      )}
+    >
+      <div
+        className="flex items-center gap-2 border-b border-[#2a3247] px-3 py-2"
+        onClick={(e) => {
+          e.stopPropagation();
+          setExpanded(!expanded);
+        }}
+      >
+        <BookOpen className="h-3.5 w-3.5 shrink-0 text-[#8db2ff]" />
+        <span className="truncate text-[13px] font-medium text-slate-200">{block.title}</span>
+        {block.granularity === 'file' ? (
+          <span className="ml-auto rounded bg-slate-500/20 px-1.5 py-0.5 text-[11px] text-slate-400">文件级</span>
+        ) : (
+          <span className="mono ml-auto rounded bg-[#1f2b45] px-1.5 py-0.5 text-[11px] text-[#8db2ff]">
+            {block.side}:{block.startLine}-{block.endLine}
+          </span>
+        )}
+      </div>
+      {expanded && (
+        <div className="px-3 py-2.5">
+          <Markdown>{block.content}</Markdown>
+          {block.meaning && (
+            <div className="mt-2 border-t border-[#2a3247] pt-2">
+              <p className="mb-1 flex items-center gap-1 text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                <AlignStartVertical className="h-3 w-3" /> 业务意义
+              </p>
+              <Markdown className="text-slate-400">{block.meaning}</Markdown>
+            </div>
+          )}
+          {block.granularity !== 'file' && (
+            <p className="mono mt-2 text-[11px] text-slate-600">
+              {filePath}:{block.startLine}-{block.endLine}
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

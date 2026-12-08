@@ -1,0 +1,21 @@
+{
+  "name": "deepviewer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "pnpm --parallel --filter @deepviewer/server --filter @deepviewer/web dev",
+    "build": "pnpm --filter @deepviewer/shared build && pnpm --filter @deepviewer/web build && pnpm --filter @deepviewer/server build && pnpm --filter @deepviewer/cli build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "vitest run",
+    "start": "node packages/cli/dist/index.js",
+    "install-app": "pnpm build && node packages/cli/dist/index.js install-app",
+    "uninstall-app": "node packages/cli/dist/index.js uninstall-app",
+    "stop-app": "node packages/cli/dist/index.js stop"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8",
+    "@types/node": "^22.10.1"
+  }
+}

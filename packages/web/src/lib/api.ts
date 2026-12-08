@@ -15,13 +15,18 @@ export class ApiError extends Error {
 }
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
-    ...init,
-    headers: {
-      ...(init?.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-      ...init?.headers,
-    },
-  });
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      ...init,
+      headers: {
+        ...(init?.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...init?.headers,
+      },
+    });
+  } catch {
+    throw new ApiError(0, 'NETWORK_ERROR', '无法连接到 DeepViewer 本地后台服务，请重新打开应用或检查服务日志');
+  }
   if (!res.ok) {
     let code = 'UNKNOWN';
     let message = `HTTP ${res.status}`;

@@ -1,6 +1,99 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { ensureAppDataDir, getAppDataDir } from '@deepviewer/server';
+
+const MAC_LAUNCHD_LABEL = 'com.deepviewer.server';
+
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+/** 清理 macOS launchd 中残留的服务注册 */
+export function bootoutMacDaemon(): void {
+  if (process.platform !== 'darwin' || typeof process.getuid !== 'function') return;
+  try {
+    execFileSync('launchctl', ['bootout', `gui/${process.getuid()}/${MAC_LAUNCHD_LABEL}`], {
+      stdio: 'ignore',
+      timeout: 3000,
+    });
+  } catch {
+    // 未注册或已退出，忽略
+  }
+}
+
+/**
+ * macOS 专用：通过 launchctl bootstrap 在独立服务域启动后台 Node 服务。
+ * 避免 .app 启动脚本退出时被 macOS LaunchServices 自动发 SIGTERM 回收子进程。
+ */
+export function startMacLaunchdDaemon(
+  nodePath: string,
+  args: string[],
+  logPath: string,
+): boolean {
+  if (process.platform !== 'darwin' || typeof process.getuid !== 'function') return false;
+  try {
+    const dataDir = ensureAppDataDir();
+    const plistPath = path.join(dataDir, `${MAC_LAUNCHD_LABEL}.plist`);
+    const envPath =
+      process.env['PATH'] ??
+      `${path.dirname(nodePath)}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`;
+    const programArgsXml = [nodePath, ...args]
+      .map((a) => `    <string>${escapeXml(a)}</string>`)
+      .join('\n');
+    const envEntries: Array<[string, string]> = [
+      ['PATH', envPath],
+      ['HOME', process.env['HOME'] ?? os.homedir()],
+    ];
+    if (process.env['DEEPVIEWER_DATA_DIR']) {
+      envEntries.push(['DEEPVIEWER_DATA_DIR', process.env['DEEPVIEWER_DATA_DIR']]);
+    }
+    const envXml = envEntries
+      .map(([k, v]) => `    <key>${escapeXml(k)}</key>\n    <string>${escapeXml(v)}</string>`)
+      .join('\n');
+
+    const plist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>${MAC_LAUNCHD_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+${programArgsXml}
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+${envXml}
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <false/>
+  <key>StandardOutPath</key>
+  <string>${escapeXml(logPath)}</string>
+  <key>StandardErrorPath</key>
+  <string>${escapeXml(logPath)}</string>
+</dict>
+</plist>
+`;
+    fs.writeFileSync(plistPath, plist, 'utf8');
+    bootoutMacDaemon();
+    execFileSync('launchctl', ['bootstrap', `gui/${process.getuid()}`, plistPath], {
+      stdio: 'ignore',
+      timeout: 5000,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export interface RuntimeInfo {
   pid: number;
@@ -120,6 +213,7 @@ export async function stopRunningServer(): Promise<{ stopped: boolean; message: 
   } catch {
     // 进程已退出
   }
+  bootoutMacDaemon();
   clearRuntimeInfo(info.pid);
   return { stopped: true, message: `已停止 DeepViewer 后台服务（PID ${info.pid}）。` };
 }

@@ -10,6 +10,7 @@ import {
   clearRuntimeInfo,
   findRunningServer,
   getServerLogPath,
+  startMacLaunchdDaemon,
   stopRunningServer,
   waitForServer,
   writeRuntimeInfo,
@@ -55,17 +56,21 @@ async function launchDaemonAndOpen(opts: {
 
   const cliEntry = fileURLToPath(import.meta.url);
   const logPath = getServerLogPath();
-  const outFd = fs.openSync(logPath, 'a');
   const args = [cliEntry, '--no-open', '--port', opts.port];
   if (opts.dataDir) args.push('--data-dir', opts.dataDir);
 
-  const child = spawn(process.execPath, args, {
-    detached: true,
-    stdio: ['ignore', outFd, outFd],
-    env: process.env,
-  });
-  child.unref();
-  fs.closeSync(outFd);
+  // macOS 优先用 launchctl bootstrap 放入独立服务域，防止 .app 退出后被 LaunchServices 回收
+  const startedViaLaunchd = startMacLaunchdDaemon(process.execPath, args, logPath);
+  if (!startedViaLaunchd) {
+    const outFd = fs.openSync(logPath, 'a');
+    const child = spawn(process.execPath, args, {
+      detached: true,
+      stdio: ['ignore', outFd, outFd],
+      env: process.env,
+    });
+    child.unref();
+    fs.closeSync(outFd);
+  }
 
   const ready = await waitForServer(12_000);
   if (!ready) {
@@ -181,7 +186,8 @@ program
   .description('停止正在后台运行的 DeepViewer 服务')
   .option('--data-dir <path>', '覆盖应用数据目录（DEEPVIEWER_DATA_DIR）')
   .action(async (opts: { dataDir?: string }) => {
-    if (opts.dataDir) process.env['DEEPVIEWER_DATA_DIR'] = opts.dataDir;
+    const dataDir = opts.dataDir ?? (program.opts() as { dataDir?: string }).dataDir;
+    if (dataDir) process.env['DEEPVIEWER_DATA_DIR'] = dataDir;
     const res = await stopRunningServer();
     console.log(res.message);
   });

@@ -65,7 +65,10 @@ function defaultMacAppDir(): string {
   }
 }
 
-function buildMacInfoPlist(): string {
+function buildMacInfoPlist(isNativeWindow: boolean): string {
+  const uiElementBlock = isNativeWindow
+    ? ''
+    : `  <key>LSUIElement</key>\n  <true/>\n`;
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -86,8 +89,13 @@ function buildMacInfoPlist(): string {
   <string>DeepViewer</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
-  <key>NSHighResolutionCapable</key>
+${uiElementBlock}  <key>NSHighResolutionCapable</key>
   <true/>
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsLocalNetworking</key>
+    <true/>
+  </dict>
 </dict>
 </plist>
 `;
@@ -111,6 +119,20 @@ fi
 `;
 }
 
+function compileMacNativeBinary(swiftSrc: string, outBin: string): boolean {
+  if (!fs.existsSync(swiftSrc)) return false;
+  try {
+    execFileSync(
+      'swiftc',
+      ['-O', '-framework', 'Cocoa', '-framework', 'WebKit', swiftSrc, '-o', outBin],
+      { stdio: 'ignore', timeout: 60_000 },
+    );
+    return fs.existsSync(outBin);
+  } catch {
+    return false;
+  }
+}
+
 function installMacApp(opts: Required<Pick<InstallAppOptions, 'nodePath' | 'cliEntryPath'>> & InstallAppOptions): InstallAppResult {
   const assetsDir = resolveAssetsDir();
   const baseDir = opts.targetDir ? path.resolve(opts.targetDir) : defaultMacAppDir();
@@ -121,18 +143,38 @@ function installMacApp(opts: Required<Pick<InstallAppOptions, 'nodePath' | 'cliE
   fs.mkdirSync(macOsDir, { recursive: true });
   fs.mkdirSync(resDir, { recursive: true });
 
-  fs.writeFileSync(path.join(appPath, 'Contents', 'Info.plist'), buildMacInfoPlist(), 'utf8');
   fs.copyFileSync(path.join(assetsDir, 'icon.icns'), path.join(resDir, 'AppIcon.icns'));
+  fs.writeFileSync(
+    path.join(resDir, 'config.json'),
+    JSON.stringify({ nodePath: opts.nodePath, cliEntry: opts.cliEntryPath }, null, 2),
+    'utf8',
+  );
 
   const launcherPath = path.join(macOsDir, 'DeepViewer');
-  fs.writeFileSync(launcherPath, buildMacLauncherScript(opts.nodePath, opts.cliEntryPath), {
-    encoding: 'utf8',
-    mode: 0o755,
-  });
+  const swiftSrc = path.join(assetsDir, 'macos-app.swift');
+  const isNative = !opts.skipSystemHooks && compileMacNativeBinary(swiftSrc, launcherPath);
+
+  if (!isNative) {
+    fs.writeFileSync(launcherPath, buildMacLauncherScript(opts.nodePath, opts.cliEntryPath), {
+      encoding: 'utf8',
+      mode: 0o755,
+    });
+  }
   fs.chmodSync(launcherPath, 0o755);
+  fs.writeFileSync(path.join(appPath, 'Contents', 'Info.plist'), buildMacInfoPlist(isNative), 'utf8');
 
   if (!opts.skipSystemHooks) {
-    // 刷新 Finder / LaunchServices 图标缓存
+    // ad-hoc 签名并刷新 Finder / LaunchServices 图标缓存
+    if (isNative) {
+      try {
+        execFileSync('codesign', ['--force', '--deep', '--sign', '-', appPath], {
+          stdio: 'ignore',
+          timeout: 10_000,
+        });
+      } catch {
+        // 非关键步骤，忽略
+      }
+    }
     try {
       const now = new Date();
       fs.utimesSync(appPath, now, now);
@@ -150,8 +192,8 @@ function installMacApp(opts: Required<Pick<InstallAppOptions, 'nodePath' | 'cliE
     platform: 'darwin',
     installedPaths: [appPath],
     notes: [
-      `已安装至：${appPath}`,
-      '现在可以在「应用程序 / 启动台 / Spotlight」直接搜索打开 DeepViewer，也可以拖进程序坞固定。',
+      `已安装至：${appPath}（${isNative ? '原生 WKWebView 窗口模式，约 150KB' : 'Chrome/Edge --app 窗口模式'}）`,
+      '现在可以在「应用程序 / 启动台 / Spotlight」直接搜索打开 DeepViewer，运行时扩展坞会显示 DeepViewer 图标并支持 Cmd+Tab / Cmd+Q。',
     ],
   };
 }

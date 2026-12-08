@@ -56,21 +56,29 @@ export function parsePrReference(
   return null;
 }
 
-/** 解析 owner/repo 或 GitHub 仓库 URL */
+/** 解析 owner/repo、GitHub HTTPS/无协议 URL 或 SSH URL */
 export function parseRepoReference(
   input: string,
 ): { owner: string; repo: string } | null {
   const trimmed = input.trim();
   if (!trimmed) return null;
 
+  // 1. HTTPS 或无协议 github.com/owner/repo
   const urlMatch = trimmed.match(
-    /^https?:\/\/(?:www\.)?github\.com\/([^/\s]+)\/([^/\s#?]+?)(?:\.git)?(?:[/?#].*)?$/i,
+    /^(?:https?:\/\/)?(?:www\.)?github\.com\/([^/\s]+)\/([^/\s#?]+?)(?:\.git)?(?:[/?#].*)?$/i,
   );
   if (urlMatch) {
     return { owner: urlMatch[1]!, repo: urlMatch[2]! };
   }
 
-  const shorthandMatch = trimmed.match(/^([\w.-]+)\/([\w.-]+)$/);
+  // 2. SSH 格式 git@github.com:owner/repo.git
+  const sshMatch = trimmed.match(/^git@github\.com:([^/\s]+)\/([^/\s]+?)(?:\.git)?$/i);
+  if (sshMatch) {
+    return { owner: sshMatch[1]!, repo: sshMatch[2]! };
+  }
+
+  // 3. 简写 owner/repo（容忍末尾 / 或 .git）
+  const shorthandMatch = trimmed.match(/^([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/);
   if (shorthandMatch) {
     return { owner: shorthandMatch[1]!, repo: shorthandMatch[2]! };
   }

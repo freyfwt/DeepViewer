@@ -93,7 +93,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <span className="text-[15px] font-semibold tracking-wide">DeepViewer</span>
         </div>
         <button
-          onClick={() => setAddRepoOpen(true)}
+          onClick={() => {
+            setAddError(null);
+            setAddRepoOpen(true);
+          }}
           className="mx-3 mb-2 flex items-center gap-1.5 rounded-md border border-[#2a3247] bg-[#161c2a] px-3 py-1.5 text-[13px] text-slate-300 hover:border-[#3d4a6b] hover:text-white"
         >
           <Plus className="h-3.5 w-3.5" />
@@ -198,7 +201,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <input
               autoFocus
               value={repoInput}
-              onChange={(e) => setRepoInput(e.target.value)}
+              onChange={(e) => {
+                setRepoInput(e.target.value);
+                if (addError) setAddError(null);
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && repoInput.trim()) addRepo.mutate(repoInput.trim());
                 if (e.key === 'Escape') setAddRepoOpen(false);

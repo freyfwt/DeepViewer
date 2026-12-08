@@ -51,7 +51,7 @@ pnpm install-app
 
 | 平台 | 安装位置 | 使用方式 |
 | :--- | :--- | :--- |
-| **macOS** | `/Applications/DeepViewer.app`（无权限时自动装入 `~/Applications/DeepViewer.app`） | 在**启动台 / Spotlight / 应用程序**点击 DeepViewer 图标即可打开，可拖进程序坞固定 |
+| **macOS** | `/Applications/DeepViewer.app`（无权限时自动装入 `~/Applications/DeepViewer.app`） | 自动用系统自带 `swiftc` 编译超轻原生 `WKWebView` 窗口（约 150 KB；无 `swiftc` 自动降级 Chrome `--app`）；在启动台 / Spotlight 打开后扩展坞常驻 DeepViewer 图标，支持 `Cmd+Tab` 切换与 `Cmd+Q` 优雅停服 |
 | **Windows** | **桌面** 与 **开始菜单** 生成 `DeepViewer` 快捷方式 | 直接双击图标即可静默启动并打开独立窗口（不弹 cmd 黑框） |
 | **Linux** | `~/.local/share/applications/deepviewer.desktop` 与应用图标 | 在系统应用启动器搜索点击 DeepViewer 打开 |
 

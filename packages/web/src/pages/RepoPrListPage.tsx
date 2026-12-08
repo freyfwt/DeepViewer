@@ -2,11 +2,11 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useParams } from 'react-router-dom';
 import { GitPullRequest, Lock, Search } from 'lucide-react';
-import type { PrListItem } from '@deepviewer/shared';
+import type { AnalyzedPrItem, PrListItem } from '@deepviewer/shared';
 import { api } from '../lib/api.js';
 import { qk } from '../lib/query-keys.js';
 
-type StateFilter = 'open' | 'closed' | 'all';
+type StateFilter = 'open' | 'closed' | 'all' | 'analyzed';
 
 export function RepoPrListPage() {
   const { repoId } = useParams<{ repoId: string }>();
@@ -22,10 +22,21 @@ export function RepoPrListPage() {
       api<{ items: PrListItem[]; hasNextPage: boolean }>(
         `/api/repos/${repoId}/prs?state=${state}&reviewRequested=${reviewRequested}`,
       ),
+    enabled: Boolean(repoId) && state !== 'analyzed',
+  });
+
+  const analyzedQuery = useQuery({
+    queryKey: qk.analyzedPrs(repoId),
+    queryFn: () => api<{ items: AnalyzedPrItem[] }>(`/api/prs/analyzed?repoId=${encodeURIComponent(repoId ?? '')}`),
     enabled: Boolean(repoId),
   });
 
-  const items = (prsQuery.data?.items ?? []).filter((item) => {
+  const rawItems: Array<PrListItem & Partial<Pick<AnalyzedPrItem, 'explanationCount' | 'commentCount' | 'lastAnalyzedAt'>>> =
+    state === 'analyzed' ? (analyzedQuery.data?.items ?? []) : (prsQuery.data?.items ?? []);
+  const activeLoading = state === 'analyzed' ? analyzedQuery.isLoading : prsQuery.isLoading;
+  const activeError = state === 'analyzed' ? analyzedQuery.error : prsQuery.error;
+
+  const items = rawItems.filter((item) => {
     if (!search.trim()) return true;
     const q = search.trim().toLowerCase();
     return (
@@ -48,27 +59,35 @@ export function RepoPrListPage() {
       <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-[#1e2536] px-5 py-3">
         <h1 className="text-[15px] font-semibold text-slate-100">{repoId ? '' : ''}Pull Requests</h1>
         <div className="flex rounded-md border border-[#2a3247] p-0.5 text-[13px]">
-          {(['open', 'closed', 'all'] as StateFilter[]).map((s) => (
+          {(['open', 'closed', 'all', 'analyzed'] as StateFilter[]).map((s) => (
             <button
               key={s}
               onClick={() => setState(s)}
-              className={`rounded px-2.5 py-1 capitalize ${
+              className={`rounded px-2.5 py-1 ${
                 state === s ? 'bg-[#263145] text-white' : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              {s === 'open' ? 'Open' : s === 'closed' ? 'Closed' : 'All'}
+              {s === 'open'
+                ? 'Open'
+                : s === 'closed'
+                  ? 'Closed'
+                  : s === 'all'
+                    ? 'All'
+                    : `已分析${(analyzedQuery.data?.items.length ?? 0) > 0 ? ` (${analyzedQuery.data!.items.length})` : ''}`}
             </button>
           ))}
         </div>
-        <label className="flex cursor-pointer items-center gap-1.5 text-[13px] text-slate-400">
-          <input
-            type="checkbox"
-            checked={reviewRequested}
-            onChange={(e) => setReviewRequested(e.target.checked)}
-            className="accent-[#3b62d9]"
-          />
-          仅看请求我 Review
-        </label>
+        {state !== 'analyzed' && (
+          <label className="flex cursor-pointer items-center gap-1.5 text-[13px] text-slate-400">
+            <input
+              type="checkbox"
+              checked={reviewRequested}
+              onChange={(e) => setReviewRequested(e.target.checked)}
+              className="accent-[#3b62d9]"
+            />
+            仅看请求我 Review
+          </label>
+        )}
         <div className="relative ml-auto w-64">
           <Search className="absolute left-2.5 top-2 h-4 w-4 text-slate-600" />
           <input
@@ -99,14 +118,16 @@ export function RepoPrListPage() {
 
       {/* PR 列表 */}
       <div className="min-h-0 flex-1 overflow-y-auto p-4">
-        {prsQuery.isLoading && <p className="py-10 text-center text-sm text-slate-500">加载中...</p>}
-        {prsQuery.isError && (
+        {activeLoading && <p className="py-10 text-center text-sm text-slate-500">加载中...</p>}
+        {Boolean(activeError) && (
           <p className="py-10 text-center text-sm text-red-400">
-            加载失败：{(prsQuery.error as Error).message}
+            加载失败：{(activeError as Error).message}
           </p>
         )}
-        {items.length === 0 && !prsQuery.isLoading && (
-          <p className="py-10 text-center text-sm text-slate-500">暂无 PR</p>
+        {items.length === 0 && !activeLoading && (
+          <p className="py-10 text-center text-sm text-slate-500">
+            {state === 'analyzed' ? '该仓库下暂无已分析的 PR' : '暂无 PR'}
+          </p>
         )}
         <div className="space-y-2">
           {items.map((item) => (
@@ -141,10 +162,24 @@ export function RepoPrListPage() {
                     <span className="mono">
                       {item.headRef} → {item.baseRef}
                     </span>
-                    <span>更新于 {new Date(item.updatedAt).toLocaleString()}</span>
+                    <span>
+                      {item.lastAnalyzedAt
+                        ? `最近分析 ${new Date(item.lastAnalyzedAt).toLocaleString()}`
+                        : `更新于 ${new Date(item.updatedAt).toLocaleString()}`}
+                    </span>
                     {/* 本地状态徽章 */}
+                    {item.localStatus.hasSummary && (
+                      <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-sky-400">已摘要</span>
+                    )}
                     {item.localStatus.hasExplanation && (
-                      <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-400">已导读</span>
+                      <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-400">
+                        {item.explanationCount ? `已导读 ${item.explanationCount} 文件` : '已导读'}
+                      </span>
+                    )}
+                    {(item.commentCount ?? item.localStatus.pendingCommentCount) > 0 && (
+                      <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-violet-300">
+                        意见 {item.commentCount ?? item.localStatus.pendingCommentCount} 条
+                      </span>
                     )}
                     {item.localStatus.selectedCommentCount > 0 && (
                       <span className="rounded bg-[#3b62d9]/20 px-1.5 py-0.5 text-[#8db2ff]">

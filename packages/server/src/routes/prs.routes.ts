@@ -7,6 +7,7 @@ import {
   requirePrByNumber,
   rowToDetailMeta,
   listSummaries,
+  listAnalyzedPrs,
   upsertPr,
 } from '../db/repositories/prs.repo.js';
 import { listComments, getDraft } from '../db/repositories/comments.repo.js';
@@ -26,6 +27,12 @@ function loadRepo(repoId: string) {
   if (!repo) throw notFoundError('仓库不存在');
   return repo;
 }
+
+/** 本地已分析过的 PR 列表（纯 SQLite 查询，支持按 repoId 筛选） */
+prsRoutes.get('/api/prs/analyzed', (c) => {
+  const repoId = c.req.query('repoId') || undefined;
+  return c.json({ items: listAnalyzedPrs(repoId) });
+});
 
 /** 概览页与详情页主数据接口 */
 prsRoutes.get('/api/prs/:repoId/:prNumber', async (c) => {

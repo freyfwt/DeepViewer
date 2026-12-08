@@ -531,4 +531,34 @@ describe('prs.repo + comments + explanations', () => {
     expect(after.eventType).toBe('COMMENT');
     expect(after.publishedAt).toBeTruthy();
   });
+
+  it('listAnalyzedPrs returns only analyzed PRs sorted by latest activity and supports repoId filter', () => {
+    // 新增一个没有任何分析产物的 PR，不应出现在已分析列表中
+    prsRepo.upsertPr(repoId, {
+      prNumber: 999,
+      title: 'Unanalyzed PR',
+      state: 'open',
+      author: 'bob',
+      headRef: 'feat/none',
+      baseRef: 'main',
+      headSha: 'ffff0000',
+      baseSha: '0000ffff',
+      url: 'https://github.com/tester/demo/pull/999',
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    });
+
+    const all = prsRepo.listAnalyzedPrs();
+    expect(all.some((p) => p.prNumber === 7)).toBe(true);
+    expect(all.some((p) => p.prNumber === 999)).toBe(false);
+    const pr7 = all.find((p) => p.prNumber === 7)!;
+    expect(pr7.repoOwner).toBe('tester');
+    expect(pr7.repoName).toBe('demo');
+    expect(pr7.summaryCount).toBeGreaterThanOrEqual(1);
+    expect(pr7.commentCount).toBeGreaterThanOrEqual(1);
+    expect(pr7.lastAnalyzedAt).toBeTruthy();
+
+    expect(prsRepo.listAnalyzedPrs(repoId)).toHaveLength(all.length);
+    expect(prsRepo.listAnalyzedPrs('non-existent-repo')).toEqual([]);
+  });
 });

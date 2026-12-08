@@ -1,9 +1,9 @@
 import { nanoid } from 'nanoid';
 import { and, eq, inArray } from 'drizzle-orm';
-import type { PrDetailMeta, PrLocalStatus, PrSummary, SummaryLang } from '@deepviewer/shared';
+import type { AnalyzedPrItem, PrDetailMeta, PrLocalStatus, PrSummary, SummaryLang } from '@deepviewer/shared';
 import { PrSummarySchema, ReadingOrderItemSchema } from '@deepviewer/shared';
 import { getDb } from '../client.js';
-import { pullRequests, prSummaries, fileExplanations, reviewComments } from '../schema.js';
+import { watchedRepos, pullRequests, prSummaries, fileExplanations, reviewComments } from '../schema.js';
 import { notFoundError } from '../../errors.js';
 
 export interface PullRequestRow {
@@ -356,4 +356,107 @@ export function listSummaries(prId: string): Partial<Record<SummaryLang, PrSumma
     out[lang] = rowToSummary(row);
   }
   return out;
+}
+
+/**
+ * 列出本地已生成过任意分析产物（摘要 / 导读 / 检视意见）的 PR，按最近分析时间倒序。
+ * 纯本地 SQLite 查询，无需访问 GitHub 网络，支持按 repoId 筛选。
+ */
+export function listAnalyzedPrs(repoId?: string): AnalyzedPrItem[] {
+  const db = getDb();
+  const stats = new Map<
+    string,
+    { summaryCount: number; explanationCount: number; commentCount: number; lastAnalyzedAt: string }
+  >();
+  const bump = (prId: string, ts: string) => {
+    let entry = stats.get(prId);
+    if (!entry) {
+      entry = { summaryCount: 0, explanationCount: 0, commentCount: 0, lastAnalyzedAt: ts };
+      stats.set(prId, entry);
+    }
+    if (ts > entry.lastAnalyzedAt) entry.lastAnalyzedAt = ts;
+    return entry;
+  };
+
+  for (const s of db
+    .select({ prId: prSummaries.prId, ts: prSummaries.createdAt })
+    .from(prSummaries)
+    .all()) {
+    bump(s.prId, s.ts).summaryCount += 1;
+  }
+  for (const e of db
+    .select({
+      prId: fileExplanations.prId,
+      status: fileExplanations.status,
+      ts: fileExplanations.updatedAt,
+    })
+    .from(fileExplanations)
+    .all()) {
+    if (e.status !== 'completed') continue;
+    bump(e.prId, e.ts).explanationCount += 1;
+  }
+  for (const c of db
+    .select({ prId: reviewComments.prId, ts: reviewComments.updatedAt })
+    .from(reviewComments)
+    .all()) {
+    bump(c.prId, c.ts).commentCount += 1;
+  }
+
+  const prIds = [...stats.keys()];
+  if (prIds.length === 0) return [];
+
+  const prRows = (
+    repoId
+      ? db
+          .select()
+          .from(pullRequests)
+          .where(and(inArray(pullRequests.id, prIds), eq(pullRequests.repoId, repoId)))
+          .all()
+      : db.select().from(pullRequests).where(inArray(pullRequests.id, prIds)).all()
+  ) as PullRequestRow[];
+  if (prRows.length === 0) return [];
+
+  const repoIds = [...new Set(prRows.map((r) => r.repoId))];
+  const repoMap = new Map(
+    db
+      .select()
+      .from(watchedRepos)
+      .where(inArray(watchedRepos.id, repoIds))
+      .all()
+      .map((r) => [r.id, r]),
+  );
+  const localStatuses = computeLocalStatuses(prRows);
+
+  const items: AnalyzedPrItem[] = [];
+  for (const pr of prRows) {
+    const repo = repoMap.get(pr.repoId);
+    const stat = stats.get(pr.id);
+    if (!repo || !stat) continue;
+    items.push({
+      id: pr.id,
+      repoId: pr.repoId,
+      repoOwner: repo.owner,
+      repoName: repo.repo,
+      prNumber: pr.prNumber,
+      title: pr.title,
+      state: pr.state === 'merged' ? 'merged' : pr.state === 'closed' ? 'closed' : 'open',
+      isDraft: pr.isDraft,
+      author: pr.author,
+      authorAvatarUrl: pr.authorAvatarUrl,
+      headRef: pr.headRef,
+      baseRef: pr.baseRef,
+      headSha: pr.headSha,
+      baseSha: pr.baseSha,
+      url: pr.url,
+      createdAt: pr.createdAt,
+      updatedAt: pr.updatedAt,
+      localStatus: localStatuses.get(pr.id)!,
+      summaryCount: stat.summaryCount,
+      explanationCount: stat.explanationCount,
+      commentCount: stat.commentCount,
+      lastAnalyzedAt: stat.lastAnalyzedAt,
+    });
+  }
+
+  return items.sort((a, b) => b.lastAnalyzedAt.localeCompare(a.lastAnalyzedAt));
 }

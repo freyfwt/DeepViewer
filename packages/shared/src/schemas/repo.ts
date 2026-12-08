@@ -56,3 +56,15 @@ export const PrDetailMetaSchema = PrListItemSchema.extend({
   worktreeHeadSha: z.string().nullable(),
 });
 export type PrDetailMeta = z.infer<typeof PrDetailMetaSchema>;
+
+export const AnalyzedPrItemSchema = PrListItemSchema.extend({
+  id: z.string(),
+  repoId: z.string(),
+  repoOwner: z.string(),
+  repoName: z.string(),
+  summaryCount: z.number().int(),
+  explanationCount: z.number().int(),
+  commentCount: z.number().int(),
+  lastAnalyzedAt: z.string(),
+});
+export type AnalyzedPrItem = z.infer<typeof AnalyzedPrItemSchema>;

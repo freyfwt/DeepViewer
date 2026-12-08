@@ -5,6 +5,7 @@ export const qk = {
   cacheStats: ['cache-stats'] as const,
   providers: ['providers'] as const,
   repos: ['repos'] as const,
+  analyzedPrs: (repoId?: string) => ['analyzed-prs', repoId ?? 'all'] as const,
   repoPrs: (repoId: string, state: string, filters: unknown) =>
     ['repo-prs', repoId, state, filters] as const,
   prDetail: (repoId: string, prNumber: number) => ['pr-detail', repoId, prNumber] as const,

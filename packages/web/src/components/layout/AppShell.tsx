@@ -10,8 +10,9 @@ import {
   ChevronLeft,
   AlertCircle,
   Power,
+  History,
 } from 'lucide-react';
-import type { WatchedRepo, AppSettings } from '@deepviewer/shared';
+import type { AnalyzedPrItem, WatchedRepo, AppSettings } from '@deepviewer/shared';
 import { api, apiDelete, apiPost } from '../../lib/api.js';
 import { qk } from '../../lib/query-keys.js';
 import { useWorkbenchStore } from '../../stores/workbench.store.js';
@@ -34,6 +35,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const settingsQuery = useQuery({
     queryKey: qk.settings,
     queryFn: () => api<AppSettings>('/api/settings'),
+  });
+  const analyzedQuery = useQuery({
+    queryKey: qk.analyzedPrs(),
+    queryFn: () => api<{ items: AnalyzedPrItem[] }>('/api/prs/analyzed'),
   });
 
   const addRepo = useMutation({
@@ -92,6 +97,25 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <BookOpen className="h-5 w-5 text-[#6ea8fe]" />
           <span className="text-[15px] font-semibold tracking-wide">DeepViewer</span>
         </div>
+        <div className="px-2 pb-2">
+          <NavLink
+            to="/analyzed"
+            className={({ isActive }) =>
+              `flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[13px] ${
+                isActive ? 'bg-[#1b2334] text-white' : 'text-slate-300 hover:bg-[#161c2a] hover:text-white'
+              }`
+            }
+          >
+            <History className="h-3.5 w-3.5 text-[#8db2ff]" />
+            <span>已分析 PR</span>
+            {(analyzedQuery.data?.items.length ?? 0) > 0 && (
+              <span className="ml-auto rounded bg-[#1f2b45] px-1.5 py-0.5 text-[11px] text-[#8db2ff]">
+                {analyzedQuery.data!.items.length}
+              </span>
+            )}
+          </NavLink>
+        </div>
+        <div className="mx-3 mb-2 border-t border-[#1e2536]" />
         <button
           onClick={() => {
             setAddError(null);

@@ -56,6 +56,8 @@ export interface ToolContext {
 
 export interface ToolExecutor {
   specs: LlmToolSpec[];
+  /** 按名称筛选子集工具（减少单步 prompt token 与无效工具探索） */
+  selectSpecs(names: string[]): LlmToolSpec[];
   execute(name: string, argsJson: string, signal: AbortSignal): Promise<string>;
   /** 最近一次工具调用的人类可读摘要（用于 SSE 展示） */
   getLastSummary(): string | null;
@@ -346,6 +348,10 @@ export function createToolExecutor(ctx: ToolContext): ToolExecutor {
 
   return {
     specs,
+    selectSpecs(names) {
+      const allowed = new Set(names);
+      return specs.filter((s) => allowed.has(s.name));
+    },
     execute(name, argsJson, signal) {
       const handler = handlers[name];
       if (!handler) return Promise.reject(new Error(`Unknown tool: ${name}`));

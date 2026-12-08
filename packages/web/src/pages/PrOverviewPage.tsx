@@ -20,6 +20,7 @@ export function PrOverviewPage() {
   const queryClient = useQueryClient();
   const [lang, setLang] = useState<SummaryLang>('zh');
   const [syncError, setSyncError] = useState<{ code?: string; message: string } | null>(null);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [summaryError, setSummaryError] = useState<{ code?: string; message: string } | null>(null);
   const setRunningTask = useWorkbenchStore((s) => s.setRunningTask);
   const updateRunningTask = useWorkbenchStore((s) => s.updateRunningTask);
@@ -37,23 +38,27 @@ export function PrOverviewPage() {
 
   // !worktreeReady 时自动触发同步并展示进度
   const syncMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (opts?: { force?: boolean }) => {
       setSyncError(null);
+      setSyncNotice(null);
       const controller = new AbortController();
       abortRef.current = controller;
+      let lastMessage = '';
       setRunningTask('sync', {
-        message: '准备同步...',
+        message: '正在从远端检查并同步最新提交...',
         current: 0,
         total: 3,
         abortController: controller,
       });
       await consumeSsePost(
         `/api/prs/${repoId}/${prNumber}/sync`,
-        {},
+        { force: Boolean(opts?.force) },
         {
           onEvent: (event) => {
             applyTaskEvent('sync', event, { setRunningTask, updateRunningTask }, controller);
-            if (event.type === 'error') {
+            if (event.type === 'progress' && event.message) {
+              lastMessage = event.message;
+            } else if (event.type === 'error') {
               setSyncError({ code: event.code, message: event.message });
             }
           },
@@ -62,15 +67,17 @@ export function PrOverviewPage() {
         controller.signal,
       );
       setRunningTask('sync', null);
+      if (lastMessage) setSyncNotice(lastMessage);
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: qk.prOverview(repoId ?? '', Number(prNumber)) });
+      void queryClient.invalidateQueries({ queryKey: qk.prDiff(repoId ?? '', Number(prNumber)) });
     },
   });
 
   useEffect(() => {
     if (meta && !meta.worktreeReady && !syncMutation.isPending) {
-      syncMutation.mutate();
+      syncMutation.mutate(undefined);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [meta?.worktreeReady, meta?.id]);
@@ -255,12 +262,19 @@ export function PrOverviewPage() {
           {/* 缓存与同步状态条 */}
           <div className="mt-4 border-t border-[#1e2536] pt-3 text-xs">
             {!meta.worktreeReady && !runningSync && (
-              <button
-                onClick={() => syncMutation.mutate()}
-                className="flex items-center gap-1.5 text-slate-400 hover:text-slate-200"
-              >
-                <RefreshCw className="h-3.5 w-3.5" /> 本地缓存未就绪，点击同步（Clone → Fetch → Checkout）
-              </button>
+              <div className="flex items-center justify-between rounded-md bg-amber-500/10 px-3 py-2 text-amber-400">
+                <span>
+                  {meta.worktreeHeadSha
+                    ? `本地代码为旧提交（${meta.worktreeHeadSha.slice(0, 8)}），远端最新为 ${meta.headSha.slice(0, 8)}`
+                    : '本地代码缓存尚未就绪，需要同步（Clone → Fetch → Checkout）'}
+                </span>
+                <button
+                  onClick={() => syncMutation.mutate({ force: true })}
+                  className="flex shrink-0 items-center gap-1.5 rounded bg-amber-500/20 px-2.5 py-1 text-amber-300 hover:bg-amber-500/30"
+                >
+                  <RefreshCw className="h-3 w-3" /> 同步到最新提交
+                </button>
+              </div>
             )}
             {runningSync && (
               <div className="text-slate-400">
@@ -279,19 +293,53 @@ export function PrOverviewPage() {
                 )}
               </div>
             )}
-            {meta.worktreeReady && meta.localStatus.hasNewCommits && (
-              <div className="flex items-center justify-between rounded-md bg-amber-500/10 px-3 py-2 text-amber-400">
-                <span>检测到 PR 有新提交（本地缓存基于旧 Commit），点击同步最新代码</span>
+            {meta.worktreeReady && !runningSync && meta.localStatus.hasNewCommits && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-amber-500/10 px-3 py-2 text-amber-400">
+                <span>
+                  本地代码已同步到最新提交（<span className="mono">{meta.headSha.slice(0, 8)}</span>），当前 AI
+                  摘要/分析仍基于旧提交（
+                  <span className="mono">{meta.localStatus.cachedHeadSha?.slice(0, 8)}</span>）
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    disabled={Boolean(runningSummary)}
+                    onClick={() => generateSummary.mutate({ lang, force: true })}
+                    className="rounded bg-amber-500/25 px-2.5 py-1 text-amber-200 hover:bg-amber-500/35 disabled:opacity-50"
+                  >
+                    {runningSummary ? '摘要生成中...' : '按最新代码重新生成摘要'}
+                  </button>
+                  <button
+                    onClick={() => syncMutation.mutate({ force: true })}
+                    className="rounded border border-amber-500/30 px-2 py-1 text-amber-300/90 hover:bg-amber-500/15"
+                  >
+                    重新检查远端
+                  </button>
+                </div>
+              </div>
+            )}
+            {meta.worktreeReady && !runningSync && !meta.localStatus.hasNewCommits && (
+              <div className="flex items-center justify-between text-slate-500">
+                <span>
+                  本地代码已就绪（<span className="mono">{meta.worktreeHeadSha?.slice(0, 8)}</span>）
+                </span>
                 <button
-                  onClick={() => syncMutation.mutate()}
-                  className="rounded bg-amber-500/20 px-2 py-1 text-amber-300 hover:bg-amber-500/30"
+                  onClick={() => syncMutation.mutate({ force: false })}
+                  className="flex items-center gap-1 text-slate-500 hover:text-slate-300"
                 >
-                  同步到最新提交
+                  <RefreshCw className="h-3 w-3" /> 检查远端新提交
                 </button>
               </div>
             )}
-            {meta.worktreeReady && !meta.localStatus.hasNewCommits && (
-              <p className="text-slate-600">本地缓存已就绪（{meta.worktreeHeadSha?.slice(0, 8)}）</p>
+            {syncNotice && !runningSync && !syncError && (
+              <div className="mt-2 flex items-center justify-between rounded-md bg-emerald-500/10 px-3 py-1.5 text-xs text-emerald-400">
+                <span>{syncNotice}</span>
+                <button
+                  onClick={() => setSyncNotice(null)}
+                  className="ml-3 text-emerald-300/70 hover:text-emerald-200"
+                >
+                  关闭
+                </button>
+              </div>
             )}
             {syncError && (
               <div className="mt-2 flex items-center justify-between rounded-md bg-red-500/10 px-3 py-2 text-xs text-red-400">

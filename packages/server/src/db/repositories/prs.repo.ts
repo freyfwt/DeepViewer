@@ -344,7 +344,12 @@ export function getSummary(
 }
 
 export function listSummaries(prId: string): Partial<Record<SummaryLang, PrSummary>> {
-  const rows = getDb().select().from(prSummaries).where(eq(prSummaries.prId, prId)).all();
+  const rows = getDb()
+    .select()
+    .from(prSummaries)
+    .where(eq(prSummaries.prId, prId))
+    .all()
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const out: Partial<Record<SummaryLang, PrSummary>> = {};
   for (const row of rows) {
     const lang = row.lang as SummaryLang;

@@ -6,6 +6,7 @@ export interface RunningTask {
   message: string;
   current: number;
   total: number;
+  startedAt?: number;
   lastToolCall?: string;
   abortController: AbortController;
 }
@@ -80,7 +81,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set) => ({
       if (task === null) {
         delete runningTasks[kind];
       } else {
-        runningTasks[kind] = task;
+        const prev = runningTasks[kind];
+        const preservedStart =
+          task.startedAt ??
+          (prev && prev.taskId && prev.taskId === task.taskId ? prev.startedAt : Date.now());
+        runningTasks[kind] = { ...task, startedAt: preservedStart };
       }
       return { runningTasks };
     }),
@@ -113,8 +118,7 @@ export function applyTaskEvent(
   } else if (event.type === 'progress') {
     store.updateRunningTask(kind, {
       message: event.message,
-      current: event.current,
-      total: event.total,
+      ...(event.total > 0 ? { current: event.current, total: event.total } : {}),
     });
   } else if (event.type === 'tool_call') {
     store.updateRunningTask(kind, { lastToolCall: event.summary || event.tool });

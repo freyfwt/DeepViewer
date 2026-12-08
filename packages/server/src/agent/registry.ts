@@ -54,6 +54,18 @@ export const FileExplainOutputSchema = z.object({
 });
 export type FileExplainOutput = z.infer<typeof FileExplainOutputSchema>;
 
+export const BatchFileExplainOutputSchema = z.object({
+  files: z.array(
+    z.object({
+      filePath: z.string(),
+      title: z.string(),
+      content: z.string(),
+      meaning: z.string(),
+    }),
+  ),
+});
+export type BatchFileExplainOutput = z.infer<typeof BatchFileExplainOutputSchema>;
+
 export const PrReviewOutputSchema = z.object({
   comments: z.array(
     z.object({

@@ -27,6 +27,7 @@ export interface PrContext {
 export type AgentTaskInput =
   | { kind: 'pr_summary'; ctx: PrContext; lang: SummaryLang; customPrompt: string }
   | { kind: 'file_explanation'; ctx: PrContext; file: DiffFile; customPrompt: string }
+  | { kind: 'file_explanation_batch'; ctx: PrContext; files: DiffFile[]; customPrompt: string }
   | {
       kind: 'pr_review';
       ctx: PrContext;
@@ -45,7 +46,7 @@ export type AgentTaskInput =
 
 /** Agent 引擎内部事件（由 routes 映射为 SSE SseEvent） */
 export type AgentInternalEvent =
-  | { type: 'progress'; stage: string; message: string }
+  | { type: 'progress'; stage: string; message: string; current?: number; total?: number }
   | { type: 'tool_call'; tool: string; summary: string }
   | { type: 'text_delta'; delta: string }
   | { type: 'result'; payload: unknown }
@@ -78,6 +79,7 @@ export interface LlmMessage {
 export interface LlmStepResult {
   content: string;
   toolCalls: LlmToolCall[];
+  finishReason?: string;
   usage?: { inputTokens: number; outputTokens: number };
 }
 
@@ -97,6 +99,8 @@ export interface LlmRequestOptions {
   maxTokens: number;
   extraHeaders?: Record<string, string>;
   signal: AbortSignal;
+  /** 仅无工具且非流式步骤时向支持的网关请求 JSON 输出约束（不兼容网关自动回退） */
+  jsonMode?: boolean;
   stream?: boolean;
   onDelta?: (delta: string) => void;
   onUsage?: (usage: { inputTokens: number; outputTokens: number }) => void;
@@ -117,5 +121,11 @@ export interface StructuredLoopOptions<T> {
   executeTool: (name: string, argsJson: string, signal: AbortSignal) => Promise<string>;
   schema: z.ZodType<T, z.ZodTypeDef, unknown>;
   signal: AbortSignal;
+  /** 本任务允许的最大工具调用轮次（默认回退 provider.maxToolSteps） */
+  maxSteps?: number;
+  /** 最终无工具步是否启用 JSON Mode（默认 true） */
+  jsonMode?: boolean;
+  /** 进度事件展示前缀（如文件路径或批次号） */
+  taskLabel?: string;
   onEvent?: (event: AgentInternalEvent) => void | Promise<void>;
 }

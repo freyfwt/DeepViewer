@@ -172,7 +172,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <ChevronLeft className={`h-4 w-4 transition-transform ${sidebarCollapsed ? 'rotate-180' : ''}`} />
           </button>
           <QuickJumpInput />
-          <div className="ml-auto text-xs text-slate-600">本地优先 · Token 不出本机</div>
         </header>
         <main className="min-h-0 flex-1 overflow-hidden">{children}</main>
       </div>

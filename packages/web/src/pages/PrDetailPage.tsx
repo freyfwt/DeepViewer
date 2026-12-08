@@ -50,6 +50,16 @@ interface OverviewResponse {
   draftSummary: string;
 }
 
+interface TaskOutcome {
+  taskId: string;
+  kind: string;
+  status: 'done' | 'error' | 'cancelled';
+  message: string;
+  startedAt: number;
+  finishedAt: number;
+  durationMs: number;
+}
+
 export function PrDetailPage() {
   const { repoId, prNumber: prNumberStr } = useParams<{ repoId: string; prNumber: string }>();
   const prNumber = Number(prNumberStr);
@@ -94,6 +104,11 @@ export function PrDetailPage() {
     queryKey: qk.prOverview(repoId ?? '', prNumber),
     queryFn: () => api<OverviewResponse>(`/api/prs/${repoId}/${prNumber}`),
     enabled: Boolean(repoId),
+  });
+  const outcomesQuery = useQuery({
+    queryKey: ['pr-task-outcomes', repoId ?? '', prNumber],
+    queryFn: () => api<TaskOutcome[]>(`/api/prs/${repoId}/${prNumber}/task-outcomes`),
+    enabled: Boolean(repoId && Number.isInteger(prNumber)),
   });
 
   const diff = diffQuery.data;
@@ -186,6 +201,7 @@ export function PrDetailPage() {
       );
     } finally {
       setRunningTask('explain', null);
+      void outcomesQuery.refetch();
     }
   };
 
@@ -222,6 +238,7 @@ export function PrDetailPage() {
       );
     } finally {
       setRunningTask('review', null);
+      void outcomesQuery.refetch();
     }
   };
 
@@ -274,6 +291,7 @@ export function PrDetailPage() {
         message: string;
         current: number;
         total: number;
+        startedAt?: number;
         lastToolCall?: string;
       }>
     >(`/api/prs/${repoId}/${prNumber}/tasks`)
@@ -291,6 +309,7 @@ export function PrDetailPage() {
             message: t.message,
             current: t.current,
             total: t.total,
+            startedAt: t.startedAt,
             lastToolCall: t.lastToolCall,
             abortController: controller,
           });
@@ -326,6 +345,7 @@ export function PrDetailPage() {
             }
             void queryClient.invalidateQueries({ queryKey: qk.prDiff(repoId, prNumber) });
             void queryClient.invalidateQueries({ queryKey: qk.prOverview(repoId, prNumber) });
+            void outcomesQuery.refetch();
           });
         }
       })
@@ -342,6 +362,11 @@ export function PrDetailPage() {
   const runningExplain = useWorkbenchStore((s) => s.runningTasks['explain']);
   const runningReview = useWorkbenchStore((s) => s.runningTasks['review']);
   const runningSync = useWorkbenchStore((s) => s.runningTasks['sync']);
+  const visibleOutcomes = (outcomesQuery.data ?? []).filter((o) => {
+    if (o.kind === 'review' && runningReview) return false;
+    if (o.kind === 'explain' && runningExplain) return false;
+    return o.kind === 'review' || o.kind === 'explain';
+  });
 
   const discussedComment = diff?.comments.find((c) => c.id === activeDiscussionCommentId) ?? null;
 
@@ -378,14 +403,15 @@ export function PrDetailPage() {
         >
           #{prNumber} {meta.title}
         </span>
-        {meta.localStatus.hasNewCommits && (
+        {(!meta.worktreeReady || diff.headSha !== meta.headSha) && (
           <button
+            disabled={Boolean(runningSync)}
             onClick={async () => {
               const controller = new AbortController();
-              setRunningTask('sync', { message: '同步中...', current: 0, total: 3, abortController: controller });
+              setRunningTask('sync', { message: '正在同步最新提交...', current: 0, total: 3, abortController: controller });
               await consumeSsePost(
                 `/api/prs/${repoId}/${prNumber}/sync`,
-                {},
+                { force: true },
                 {
                   onEvent: (event) => {
                     applyTaskEvent('sync', event, { setRunningTask, updateRunningTask }, controller);
@@ -399,10 +425,18 @@ export function PrDetailPage() {
               void queryClient.invalidateQueries({ queryKey: qk.prDiff(repoId ?? '', prNumber) });
               void queryClient.invalidateQueries({ queryKey: qk.prOverview(repoId ?? '', prNumber) });
             }}
-            className="shrink-0 whitespace-nowrap rounded bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-400 hover:bg-amber-500/25"
+            className="shrink-0 whitespace-nowrap rounded bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-400 hover:bg-amber-500/25 disabled:opacity-50"
           >
-            有新提交 · 同步
+            {runningSync ? '同步中...' : '有新提交 · 同步'}
           </button>
+        )}
+        {meta.worktreeReady && diff.headSha === meta.headSha && meta.localStatus.hasNewCommits && (
+          <span
+            title={`本地代码已是最新 ${meta.headSha.slice(0, 8)}，已有 AI 分析基于旧提交 ${meta.localStatus.cachedHeadSha?.slice(0, 8)}；点击右侧 AI 按钮可按最新代码更新`}
+            className="hidden shrink-0 whitespace-nowrap rounded bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-400/90 lg:inline"
+          >
+            代码已最新 · 旧分析待更新
+          </span>
         )}
         {meta.worktreeReady && (
           <span className="mono hidden shrink-0 whitespace-nowrap rounded bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-500 xl:inline">
@@ -514,6 +548,50 @@ export function PrDetailPage() {
         </div>
       )}
 
+      {/* 最近一次完成的导读/检视结果摘要条（刷新后仍可确认是否全部跑完或中途报错） */}
+      {visibleOutcomes.length > 0 && (
+        <div className="shrink-0 space-y-1 border-b border-[#1e2536] bg-[#101624] px-4 py-1.5 text-xs">
+          {visibleOutcomes.map((o) => {
+            const label = o.kind === 'review' ? 'AI 代码检视' : 'AI 代码导读';
+            const sec = Math.round(o.durationMs / 1000);
+            const dur = sec >= 60 ? `${Math.floor(sec / 60)}m${sec % 60}s` : `${sec}s`;
+            const badgeCls =
+              o.status === 'done'
+                ? 'bg-emerald-500/15 text-emerald-400'
+                : o.status === 'error'
+                  ? 'bg-red-500/15 text-red-400'
+                  : 'bg-slate-500/20 text-slate-400';
+            const statusText = o.status === 'done' ? '已完成' : o.status === 'error' ? '执行失败' : '已取消';
+            return (
+              <div key={o.taskId} className="flex items-center gap-2">
+                <span className={cn('shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium', badgeCls)}>
+                  {label} · {statusText}
+                </span>
+                <span className="mono shrink-0 text-[11px] text-slate-500">耗时 {dur}</span>
+                <span
+                  className={cn(
+                    'min-w-0 truncate',
+                    o.status === 'error' ? 'text-red-300' : 'text-slate-300',
+                  )}
+                >
+                  {o.message}
+                </span>
+                <button
+                  title="关闭提示"
+                  onClick={async () => {
+                    await apiDelete(`/api/prs/${repoId}/${prNumber}/task-outcomes/${o.kind}`).catch(() => {});
+                    void outcomesQuery.refetch();
+                  }}
+                  className="ml-auto shrink-0 rounded p-0.5 text-slate-500 hover:bg-[#1b2334] hover:text-slate-300"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
       {pageError && (
         <div className="flex items-center justify-between bg-red-500/10 px-4 py-1.5 text-xs text-red-400">
           <span>{pageError}</span>
@@ -548,8 +626,8 @@ export function PrDetailPage() {
         />
       )}
 
-      {/* 主内容区：双栏画布 */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+      {/* 主内容区：双栏画布（滚动容器不设 padding-top，避免 WKWebView 下 sticky 文件头顶部漏缝） */}
+      <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-8">
         <div className="space-y-8">
           {orderedFiles.map((file) => (
             <FileSection
@@ -725,20 +803,35 @@ function RunningTaskBanner({
   onCancel,
 }: {
   label: string;
-  running: { message: string; current: number; total: number; lastToolCall?: string };
+  running: { message: string; current: number; total: number; startedAt?: number; lastToolCall?: string };
   onCancel: () => void;
 }) {
+  const [elapsedSec, setElapsedSec] = useState(() =>
+    running.startedAt ? Math.max(0, Math.floor((Date.now() - running.startedAt) / 1000)) : 0,
+  );
+  useEffect(() => {
+    const start = running.startedAt ?? Date.now();
+    const tick = () => setElapsedSec(Math.max(0, Math.floor((Date.now() - start) / 1000)));
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  }, [running.startedAt]);
+
+  const elapsedLabel =
+    elapsedSec >= 60 ? `${Math.floor(elapsedSec / 60)}m${elapsedSec % 60}s` : `${elapsedSec}s`;
+
   return (
     <div className="flex items-center gap-2.5">
       <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#8db2ff]" />
       <span className="shrink-0 rounded bg-[#1f2b45] px-1.5 py-0.5 text-[11px] font-medium text-[#8db2ff]">
         {label}
       </span>
+      <span className="mono shrink-0 text-[11px] text-slate-500">{elapsedLabel}</span>
       <span className="min-w-0 truncate text-slate-300">
         {running.total > 0 ? `${running.message} (${running.current}/${running.total})` : running.message}
       </span>
       {running.lastToolCall && (
-        <span className="mono min-w-0 max-w-[45%] truncate text-[11px] text-slate-500">
+        <span className="mono min-w-0 max-w-[42%] truncate text-[11px] text-slate-500">
           🔍 {running.lastToolCall}
         </span>
       )}
@@ -985,8 +1078,8 @@ function FileSection({
   };
   return (
     <section id={`file-section-${CSS.escape(file.path)}`}>
-      {/* 文件头 Sticky Bar */}
-      <div className="sticky top-0 z-10 mb-3 flex items-center gap-2 border-b border-[#1e2536] bg-[#0d1017]/95 px-1 py-2 backdrop-blur">
+      {/* 文件头 Sticky Bar（全宽贴顶不透明，彻底消除顶部滚出代码漏缝） */}
+      <div className="sticky top-0 z-10 -mx-5 mb-3 flex items-center gap-2 border-b border-[#1e2536] bg-[#0d1017] px-6 py-2.5">
         <button onClick={onToggleCollapse} className="text-slate-500 hover:text-slate-200">
           {collapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
         </button>

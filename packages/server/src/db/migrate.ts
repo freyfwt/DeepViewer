@@ -22,7 +22,7 @@ export function runMigrations(db: Database.Database): void {
       api_key_enc TEXT,
       temperature REAL NOT NULL DEFAULT 0.2,
       max_tool_steps INTEGER NOT NULL DEFAULT 25,
-      max_tokens INTEGER NOT NULL DEFAULT 8192,
+      max_tokens INTEGER NOT NULL DEFAULT 65536,
       extra_headers_json TEXT NOT NULL DEFAULT '{}',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL

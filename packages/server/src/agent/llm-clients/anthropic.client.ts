@@ -1,5 +1,7 @@
 import { AppError } from '../../errors.js';
 import type { LlmClient, LlmMessage, LlmRequestOptions, LlmStepResult, LlmToolCall } from '../types.js';
+import { parseMaxTokensCeiling } from './openai.client.js';
+import { fetchLlmWithRetry } from './http.js';
 
 interface AnthropicContentBlock {
   type: string;
@@ -128,38 +130,86 @@ function resolveUrl(baseUrl: string): string {
 }
 
 export function createAnthropicClient(): LlmClient {
+  const maxTokensFallbackCache = new Map<string, number>();
+
   return {
     async complete(opts: LlmRequestOptions): Promise<LlmStepResult> {
       const { system, messages } = toAnthropicMessages(opts.messages);
-      const body: Record<string, unknown> = {
-        model: opts.model,
-        max_tokens: opts.maxTokens,
-        temperature: opts.temperature,
-        messages,
-      };
-      if (system) body['system'] = system;
-      if (opts.tools && opts.tools.length > 0) {
-        body['tools'] = opts.tools.map((t) => ({
-          name: t.name,
-          description: t.description,
-          input_schema: t.parameters,
-        }));
-      }
-      const streaming = Boolean(opts.stream && opts.onDelta);
-      if (streaming) body['stream'] = true;
+      const streaming = Boolean(opts.stream);
+      const cacheKey = `${opts.baseUrl}::${opts.model}::${opts.maxTokens}`;
 
-      const res = await fetch(resolveUrl(opts.baseUrl), {
-        method: 'POST',
-        headers: {
-          'x-api-key': opts.apiKey,
-          'anthropic-version': '2023-06-01',
-          'Content-Type': 'application/json',
-          Accept: streaming ? 'text/event-stream' : 'application/json',
-          ...opts.extraHeaders,
-        },
-        body: JSON.stringify(body),
-        signal: opts.signal,
-      });
+      const buildBody = (withCacheControl: boolean, maxTokensValue: number): Record<string, unknown> => {
+        const body: Record<string, unknown> = {
+          model: opts.model,
+          max_tokens: maxTokensValue,
+          temperature: opts.temperature,
+          messages,
+        };
+        if (system) {
+          body['system'] = withCacheControl
+            ? [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }]
+            : system;
+        }
+        if (opts.tools && opts.tools.length > 0) {
+          body['tools'] = opts.tools.map((t, idx) => {
+            const spec: Record<string, unknown> = {
+              name: t.name,
+              description: t.description,
+              input_schema: t.parameters,
+            };
+            if (withCacheControl && idx === opts.tools!.length - 1) {
+              spec['cache_control'] = { type: 'ephemeral' };
+            }
+            return spec;
+          });
+        }
+        if (streaming) body['stream'] = true;
+        return body;
+      };
+
+      const doFetch = (payload: Record<string, unknown>) =>
+        fetchLlmWithRetry(
+          resolveUrl(opts.baseUrl),
+          {
+            method: 'POST',
+            headers: {
+              'x-api-key': opts.apiKey,
+              'anthropic-version': '2023-06-01',
+              'Content-Type': 'application/json',
+              Accept: streaming ? 'text/event-stream' : 'application/json',
+              ...opts.extraHeaders,
+            },
+            body: JSON.stringify(payload),
+          },
+          opts.signal,
+        );
+
+      let withCacheControl = Boolean(system || (opts.tools && opts.tools.length > 0));
+      let currentMaxTokens = maxTokensFallbackCache.get(cacheKey) ?? opts.maxTokens;
+      let res = await doFetch(buildBody(withCacheControl, currentMaxTokens));
+      for (let retry = 0; retry < 2 && !res.ok && (res.status === 400 || res.status === 422); retry += 1) {
+        const text = await res.text().catch(() => '');
+        if (
+          /max_tokens|token.*limit|exceed|range|maximum|小于等于|不超过/i.test(text) &&
+          currentMaxTokens > 8192
+        ) {
+          const ceiling = parseMaxTokensCeiling(text, currentMaxTokens);
+          currentMaxTokens = ceiling ?? (currentMaxTokens > 16384 ? 16384 : 8192);
+          maxTokensFallbackCache.set(cacheKey, currentMaxTokens);
+          res = await doFetch(buildBody(withCacheControl, currentMaxTokens));
+          continue;
+        }
+        if (withCacheControl && /cache_control|system|invalid|not support|unsupported/i.test(text)) {
+          withCacheControl = false;
+          res = await doFetch(buildBody(false, currentMaxTokens));
+          continue;
+        }
+        throw new AppError(
+          502,
+          'LLM_API_ERROR',
+          `LLM API 错误（HTTP ${res.status}）：${text.slice(0, 800) || res.statusText}`,
+        );
+      }
 
       if (!res.ok) {
         const text = await res.text().catch(() => '');
@@ -170,12 +220,13 @@ export function createAnthropicClient(): LlmClient {
         );
       }
 
-      if (streaming) {
+      const contentType = res.headers.get('content-type') ?? '';
+      if (streaming && res.body && !contentType.includes('application/json')) {
         let content = '';
         const toolAcc = new Map<number, { id: string; name: string; args: string }>();
         let usage: { inputTokens: number; outputTokens: number } | undefined;
         let blockIndex = -1;
-        const reader = res.body!.getReader();
+        const reader = res.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
         for (;;) {
@@ -206,7 +257,7 @@ export function createAnthropicClient(): LlmClient {
               } else if (parsed.type === 'content_block_delta') {
                 if (parsed.delta?.type === 'text_delta' && parsed.delta.text) {
                   content += parsed.delta.text;
-                  opts.onDelta!(parsed.delta.text);
+                  opts.onDelta?.(parsed.delta.text);
                 } else if (parsed.delta?.type === 'input_json_delta') {
                   const partial = (parsed.delta as unknown as { partial_json?: string }).partial_json ?? '';
                   const acc = toolAcc.get(blockIndex);

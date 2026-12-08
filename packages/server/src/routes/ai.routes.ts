@@ -11,6 +11,7 @@ import {
   rowToDetailMeta,
   saveSummary,
   getSummary,
+  listSummaries,
 } from '../db/repositories/prs.repo.js';
 import { upsertExplanation, getByFile, markStatus } from '../db/repositories/explanations.repo.js';
 import { deleteUnpublishedAiComments, createComment } from '../db/repositories/comments.repo.js';
@@ -19,6 +20,8 @@ import { syncPrWorktree, computeMergeBase } from '../services/pr-sync.service.js
 import { parseGitDiff } from '../git/diff-parser.js';
 import { requireCacheDir, getBareRepoDir, getWorktreeDir } from '../git/cache-manager.js';
 import { getAgentProvider } from '../agent/registry.js';
+import { sortFilesByReadingOrder } from '../agent/context-builder.js';
+import { chunkNonBusinessFiles } from '../agent/tasks/file-explain.task.js';
 import { githubProvider } from '../host/provider-instance.js';
 import type { AgentInternalEvent, PrContext, ResolvedProviderConfig } from '../agent/types.js';
 import { validationError, notFoundError, AppError } from '../errors.js';
@@ -100,6 +103,12 @@ function resolveProvider(
   return { ...resolved.config, apiKey: resolved.apiKey };
 }
 
+function getCachedReadingOrder(prId: string, headSha: string): Array<{ filePath: string }> | undefined {
+  const summaries = Object.values(listSummaries(prId)).filter(Boolean);
+  const exact = summaries.find((s) => s!.headSha === headSha);
+  return (exact ?? summaries[0])?.readingOrder;
+}
+
 /** 消费 Agent 事件流：result/usage 聚合，其余转发为 SSE 帧 */
 async function consumeTaskEvents(
   events: AsyncIterable<AgentInternalEvent>,
@@ -114,6 +123,15 @@ async function consumeTaskEvents(
     } else if (event.type === 'usage') {
       usage.inputTokens = (usage.inputTokens ?? 0) + event.inputTokens;
       usage.outputTokens = (usage.outputTokens ?? 0) + event.outputTokens;
+    } else if (event.type === 'progress') {
+      await sseEmit({
+        type: 'progress',
+        taskId,
+        stage: event.stage,
+        current: event.current ?? 0,
+        total: event.total ?? 0,
+        message: event.message,
+      });
     } else {
       await sseEmit({ ...event, taskId } as SseEvent);
     }
@@ -184,7 +202,7 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/summary', async (c) => {
       readingOrder: output.readingOrder,
     });
     await emit({ type: 'pr_summary', taskId, summary });
-    return { stats: usage };
+    return { stats: usage, summary: `摘要已生成（覆盖 ${output.readingOrder.length} 个文件）` };
     },
     { scopeKey: `${repoId}:${prNumber}`, detachOnDisconnect: true },
   );
@@ -224,9 +242,13 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/explain', async (c) => {
       targets = targets.filter((f) => filePaths.includes(f.path));
     }
 
-    // 已缓存完成的文件直接推送（不 force 时跳过生成）
+    // 按已缓存阅读顺序排序（核心业务优先），已缓存完成的文件直接推送
+    const orderedTargets = sortFilesByReadingOrder(
+      targets,
+      getCachedReadingOrder(loaded.prRow.id, loaded.prRow.headSha),
+    );
     const pending: DiffFile[] = [];
-    for (const file of targets) {
+    for (const file of orderedTargets) {
       if (!force) {
         const existing = getByFile(loaded.prRow.id, loaded.prRow.headSha, file.path);
         if (existing && existing.status === 'completed') {
@@ -237,20 +259,92 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/explain', async (c) => {
       pending.push(file);
     }
 
+    const businessPending = pending.filter((f) => !f.isNonBusiness);
+    const nonBusinessPending = pending.filter((f) => f.isNonBusiness);
+    const nonBusinessBatches =
+      nonBusinessPending.length >= 2 ? chunkNonBusinessFiles(nonBusinessPending) : [];
+    const singleFileQueue =
+      nonBusinessPending.length >= 2 ? businessPending : pending;
+
     await emit({
       type: 'progress',
       taskId,
       stage: 'explain',
       current: 0,
       total: pending.length,
-      message: `待导读文件数：${pending.length}`,
+      message:
+        nonBusinessBatches.length > 0
+          ? `待导读 ${pending.length} 个文件（${businessPending.length} 业务并发 + ${nonBusinessPending.length} 非业务批量）`
+          : `待导读文件数：${pending.length}`,
     });
 
-    const limit = pLimit(2);
+    const limit = pLimit(4);
     let completed = 0;
+    const totalUsage = { inputTokens: 0, outputTokens: 0 };
     const failures: string[] = [];
-    await Promise.all(
-      pending.map((file) =>
+
+    const jobs: Array<Promise<void>> = [
+      // 非业务文件（测试/文档/配置）打包成极速 0-tool 批任务
+      ...nonBusinessBatches.map((batch) =>
+        limit(async () => {
+          if (signal.aborted) return;
+          for (const f of batch) markStatusRunning(loaded.prRow.id, loaded.prRow.headSha, f);
+          try {
+            const events = agent.runTask(
+              providerConfig,
+              {
+                kind: 'file_explanation_batch',
+                ctx,
+                files: batch,
+                customPrompt: settings.prompts.explainGranularityPrompt,
+              },
+              signal,
+            );
+            const { results, usage } = await consumeTaskEvents(events, taskId, emit);
+            totalUsage.inputTokens += usage.inputTokens ?? 0;
+            totalUsage.outputTokens += usage.outputTokens ?? 0;
+            const byPath = new Map(batch.map((f) => [f.path, f]));
+            for (const item of results as Array<{
+              filePath: string;
+              granularityMode: 'file' | 'chunk';
+              blocks: ExplanationBlock[];
+            }>) {
+              const targetFile = byPath.get(item.filePath);
+              if (!targetFile) continue;
+              const explanation = upsertExplanation({
+                prId: loaded.prRow.id,
+                headSha: loaded.prRow.headSha,
+                filePath: targetFile.path,
+                fileBlobSha: targetFile.fileBlobSha,
+                fileHunkHash: targetFile.fileHunkHash,
+                granularityMode: item.granularityMode,
+                blocks: item.blocks,
+                status: 'completed',
+              });
+              completed += 1;
+              await emit({ type: 'file_explanation', taskId, explanation });
+            }
+            await emit({
+              type: 'progress',
+              taskId,
+              stage: 'explain',
+              current: completed,
+              total: pending.length,
+              message: `已完成 ${batch.length} 个非业务文件批量导读`,
+            });
+          } catch (err) {
+            if (signal.aborted) return;
+            const msg = (err as Error).message;
+            for (const f of batch) {
+              failures.push(`${f.path}: ${msg}`);
+              const failed = markFailed(loaded.prRow.id, loaded.prRow.headSha, f, msg);
+              await emit({ type: 'file_explanation', taskId, explanation: failed });
+            }
+          }
+        }),
+      ),
+      // 业务文件按阅读顺序 4 并发导读
+      ...singleFileQueue.map((file) =>
         limit(async () => {
           if (signal.aborted) return;
           markStatusRunning(loaded.prRow.id, loaded.prRow.headSha, file);
@@ -265,7 +359,9 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/explain', async (c) => {
               },
               signal,
             );
-            const { results } = await consumeTaskEvents(events, taskId, emit);
+            const { results, usage } = await consumeTaskEvents(events, taskId, emit);
+            totalUsage.inputTokens += usage.inputTokens ?? 0;
+            totalUsage.outputTokens += usage.outputTokens ?? 0;
             const output = results[0] as {
               granularityMode: 'file' | 'chunk';
               blocks: ExplanationBlock[];
@@ -304,7 +400,9 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/explain', async (c) => {
           }
         }),
       ),
-    );
+    ];
+
+    await Promise.all(jobs);
     if (failures.length > 0 && !signal.aborted) {
       await emit({
         type: 'progress',
@@ -315,6 +413,13 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/explain', async (c) => {
         message: `${failures.length} 个文件导读失败：${failures.join('；').slice(0, 300)}`,
       });
     }
+    const summaryText =
+      pending.length === 0
+        ? `全部 ${targets.length} 个文件均已命中导读缓存`
+        : failures.length > 0
+          ? `导读完成 ${completed}/${pending.length} 个文件，${failures.length} 个失败`
+          : `全部 ${completed} 个待导读文件已完成`;
+    return { stats: totalUsage, summary: summaryText };
     },
     { scopeKey: `${repoId}:${prNumber}`, detachOnDisconnect: true },
   );
@@ -400,7 +505,13 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
     await ensureSynced(loaded, signal, async (msg) => {
       await emit({ type: 'progress', taskId, stage: 'sync', current: 0, total: 3, message: msg });
     });
-    const { files, mergeBaseSha } = await loadDiffFiles(loaded);
+    // 并行解析本地 Diff 与拉取远端评论（互不阻塞）
+    const [{ files, mergeBaseSha }, remoteComments] = await Promise.all([
+      loadDiffFiles(loaded),
+      githubProvider
+        .listPullRequestComments(loaded.repo.owner, loaded.repo.repo, prNumber)
+        .catch(() => [] as Awaited<ReturnType<typeof githubProvider.listPullRequestComments>>),
+    ]);
     const ctx = buildContext(loaded, files, mergeBaseSha);
     const agent = getAgentProvider(providerConfig.kind);
 
@@ -408,18 +519,10 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
     if (filePaths && filePaths.length > 0) {
       targets = targets.filter((f) => filePaths.includes(f.path));
     }
-
-    // 已有远程评论（防重复吐槽）
-    let remoteComments: Awaited<ReturnType<typeof githubProvider.listPullRequestComments>> = [];
-    try {
-      remoteComments = await githubProvider.listPullRequestComments(
-        loaded.repo.owner,
-        loaded.repo.repo,
-        prNumber,
-      );
-    } catch {
-      remoteComments = [];
-    }
+    targets = sortFilesByReadingOrder(
+      targets,
+      getCachedReadingOrder(loaded.prRow.id, loaded.prRow.headSha),
+    );
 
     const events = agent.runTask(
       providerConfig,
@@ -434,6 +537,7 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
     );
     // 边消费边按批实时落库并推送 review_comment（中途取消也不丢失已完成批次）
     const usage: { inputTokens?: number; outputTokens?: number } = {};
+    let emittedComments = 0;
     for await (const event of events) {
       if (event.type === 'result') {
         const { candidate } = event.payload as { candidate: Record<string, unknown>; id: string };
@@ -457,15 +561,31 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
           body: String(candidate['body']),
           lineAdjustedNote: (candidate['lineAdjustedNote'] as string | null) ?? null,
         });
+        emittedComments += 1;
         await emit({ type: 'review_comment', taskId, comment });
       } else if (event.type === 'usage') {
         usage.inputTokens = (usage.inputTokens ?? 0) + event.inputTokens;
         usage.outputTokens = (usage.outputTokens ?? 0) + event.outputTokens;
+      } else if (event.type === 'progress') {
+        await emit({
+          type: 'progress',
+          taskId,
+          stage: event.stage,
+          current: event.current ?? 0,
+          total: event.total ?? 0,
+          message: event.message,
+        });
       } else {
         await emit({ ...event, taskId } as SseEvent);
       }
     }
-    return { stats: usage };
+    const reviewSummary =
+      targets.length === 0
+        ? '无需要检视的文本改动文件'
+        : emittedComments === 0
+          ? `已审查全部 ${targets.length} 个文件，未发现确凿问题`
+          : `已审查全部 ${targets.length} 个文件，共检出 ${emittedComments} 条意见`;
+    return { stats: usage, summary: reviewSummary };
     },
     { scopeKey: `${repoId}:${prNumber}`, detachOnDisconnect: true },
   );
@@ -477,6 +597,19 @@ aiRoutes.get('/api/prs/:repoId/:prNumber/tasks', (c) => {
   const repoId = c.req.param('repoId');
   const prNumber = Number(c.req.param('prNumber'));
   return c.json(taskRegistry.listByScope(`${repoId}:${prNumber}`));
+});
+
+aiRoutes.get('/api/prs/:repoId/:prNumber/task-outcomes', (c) => {
+  const repoId = c.req.param('repoId');
+  const prNumber = Number(c.req.param('prNumber'));
+  return c.json(taskRegistry.listOutcomesByScope(`${repoId}:${prNumber}`));
+});
+
+aiRoutes.delete('/api/prs/:repoId/:prNumber/task-outcomes/:kind', (c) => {
+  const repoId = c.req.param('repoId');
+  const prNumber = Number(c.req.param('prNumber'));
+  const kind = c.req.param('kind');
+  return c.json({ cleared: taskRegistry.clearOutcome(`${repoId}:${prNumber}`, kind) });
 });
 
 aiRoutes.get('/api/tasks/:taskId/stream', (c) => {

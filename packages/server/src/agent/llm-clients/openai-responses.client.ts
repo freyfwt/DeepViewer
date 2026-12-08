@@ -1,5 +1,7 @@
 import { AppError } from '../../errors.js';
 import type { LlmClient, LlmMessage, LlmRequestOptions, LlmStepResult, LlmToolCall } from '../types.js';
+import { parseMaxTokensCeiling } from './openai.client.js';
+import { fetchLlmWithRetry } from './http.js';
 
 interface ResponsesOutputItem {
   type?: string;
@@ -98,16 +100,24 @@ export function fromResponsesBody(json: ResponsesApiResponse): LlmStepResult {
 }
 
 export function createOpenAiResponsesClient(): LlmClient {
+  const maxTokensFallbackCache = new Map<string, number | 'omit'>();
+
   return {
     async complete(opts: LlmRequestOptions): Promise<LlmStepResult> {
       const url = `${opts.baseUrl.replace(/\/+$/, '')}/responses`;
       const { instructions, input } = toResponsesInput(opts.messages);
+      const cacheKey = `${opts.baseUrl}::${opts.model}::${opts.maxTokens}`;
+      const cachedLimit = maxTokensFallbackCache.get(cacheKey);
       const body: Record<string, unknown> = {
         model: opts.model,
         input,
         temperature: opts.temperature,
-        max_output_tokens: opts.maxTokens,
       };
+      if (cachedLimit === undefined) {
+        body['max_output_tokens'] = opts.maxTokens;
+      } else if (typeof cachedLimit === 'number') {
+        body['max_output_tokens'] = cachedLimit;
+      }
       if (instructions) body['instructions'] = instructions;
       if (opts.tools && opts.tools.length > 0) {
         body['tools'] = opts.tools.map((t) => ({
@@ -117,20 +127,63 @@ export function createOpenAiResponsesClient(): LlmClient {
           parameters: t.parameters,
         }));
       }
-      const streaming = Boolean(opts.stream && opts.onDelta);
-      if (streaming) body['stream'] = true;
+      const streaming = Boolean(opts.stream);
+      if (streaming) {
+        body['stream'] = true;
+      } else if (opts.jsonMode && (!opts.tools || opts.tools.length === 0)) {
+        body['text'] = { format: { type: 'json_object' } };
+      }
 
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${opts.apiKey}`,
-          'Content-Type': 'application/json',
-          Accept: streaming ? 'text/event-stream' : 'application/json',
-          ...opts.extraHeaders,
-        },
-        body: JSON.stringify(body),
-        signal: opts.signal,
-      });
+      const doFetch = (payload: Record<string, unknown>) =>
+        fetchLlmWithRetry(
+          url,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${opts.apiKey}`,
+              'Content-Type': 'application/json',
+              Accept: streaming ? 'text/event-stream' : 'application/json',
+              ...opts.extraHeaders,
+            },
+            body: JSON.stringify(payload),
+          },
+          opts.signal,
+        );
+
+      let currentBody = body;
+      let res = await doFetch(currentBody);
+      for (let retry = 0; retry < 2 && !res.ok && (res.status === 400 || res.status === 422); retry += 1) {
+        const text = await res.text().catch(() => '');
+        if (currentBody['text'] && /format|json_object|text|not support|unsupported|invalid/i.test(text)) {
+          const next = { ...currentBody };
+          delete next['text'];
+          currentBody = next;
+          res = await doFetch(currentBody);
+          continue;
+        }
+        if (
+          currentBody['max_output_tokens'] !== undefined &&
+          /max_output_tokens|max_tokens|token.*limit|exceed|range|maximum|小于等于|不超过/i.test(text)
+        ) {
+          const next = { ...currentBody };
+          const ceiling = parseMaxTokensCeiling(text, Number(currentBody['max_output_tokens']));
+          if (ceiling !== null) {
+            next['max_output_tokens'] = ceiling;
+            maxTokensFallbackCache.set(cacheKey, ceiling);
+          } else {
+            delete next['max_output_tokens'];
+            maxTokensFallbackCache.set(cacheKey, 'omit');
+          }
+          currentBody = next;
+          res = await doFetch(currentBody);
+          continue;
+        }
+        throw new AppError(
+          502,
+          'LLM_API_ERROR',
+          `LLM API 错误（HTTP ${res.status}）：${text.slice(0, 800) || res.statusText}`,
+        );
+      }
 
       if (!res.ok) {
         const text = await res.text().catch(() => '');
@@ -141,7 +194,8 @@ export function createOpenAiResponsesClient(): LlmClient {
         );
       }
 
-      if (!streaming) {
+      const contentType = res.headers.get('content-type') ?? '';
+      if (!streaming || !res.body || contentType.includes('application/json')) {
         return fromResponsesBody((await res.json()) as ResponsesApiResponse);
       }
 
@@ -173,7 +227,7 @@ export function createOpenAiResponsesClient(): LlmClient {
           const type = String(parsed['type'] ?? '');
           if (type === 'response.output_text.delta' && typeof parsed['delta'] === 'string') {
             content += parsed['delta'];
-            opts.onDelta!(parsed['delta']);
+            opts.onDelta?.(parsed['delta']);
           } else if (type === 'response.output_item.added') {
             const item = parsed['item'] as ResponsesOutputItem | undefined;
             if (item?.type === 'function_call') {

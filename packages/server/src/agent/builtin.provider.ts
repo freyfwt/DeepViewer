@@ -33,9 +33,91 @@ async function emit(
   if (onEvent) await onEvent(event);
 }
 
+function formatElapsed(startedAt: number): string {
+  const sec = (Date.now() - startedAt) / 1000;
+  return sec < 10 ? `${sec.toFixed(1)}s` : `${Math.round(sec)}s`;
+}
+
+function canonicalToolKey(name: string, argsJson: string): string {
+  try {
+    const parsed = JSON.parse(argsJson || '{}') as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const sorted = Object.keys(parsed as Record<string, unknown>)
+        .sort()
+        .reduce<Record<string, unknown>>((acc, k) => {
+          acc[k] = (parsed as Record<string, unknown>)[k];
+          return acc;
+        }, {});
+      return `${name}:${JSON.stringify(sorted)}`;
+    }
+    return `${name}:${JSON.stringify(parsed)}`;
+  } catch {
+    return `${name}:${argsJson.trim()}`;
+  }
+}
+
+function previewArgs(argsJson: string): string {
+  try {
+    return JSON.stringify(JSON.parse(argsJson || '{}')).slice(0, 100);
+  } catch {
+    return argsJson.slice(0, 100);
+  }
+}
+
+/**
+ * 并行执行同一轮的全部只读工具调用（Promise.all），并按顺序返回 tool 消息：
+ * - 同一循环内重复的 (name, canonicalArgs) 直接复用缓存结果，避免模型重复读文件；
+ * - 单个工具失败不中断循环，把错误作为 tool 结果返回给模型。
+ */
+async function executeToolCallsParallel(
+  toolCalls: Array<{ id: string; name: string; argumentsJson: string }>,
+  executeTool: (name: string, argsJson: string, signal: AbortSignal) => Promise<string>,
+  cache: Map<string, Promise<string>>,
+  signal: AbortSignal,
+  onEvent: ((event: AgentInternalEvent) => void | Promise<void>) | undefined,
+): Promise<LlmMessage[]> {
+  assertNotAborted(signal);
+  if (toolCalls.length === 1) {
+    const call = toolCalls[0]!;
+    await emit(onEvent, {
+      type: 'tool_call',
+      tool: call.name,
+      summary: `${call.name} ${previewArgs(call.argumentsJson)}`,
+    });
+  } else {
+    const names = toolCalls
+      .slice(0, 3)
+      .map((c) => `${c.name} ${previewArgs(c.argumentsJson).slice(0, 40)}`)
+      .join(' | ');
+    const suffix = toolCalls.length > 3 ? ` 等 ${toolCalls.length} 项` : '';
+    await emit(onEvent, {
+      type: 'tool_call',
+      tool: 'parallel_tools',
+      summary: `并行 ${toolCalls.length} 项：${names}${suffix}`,
+    });
+  }
+
+  const results = await Promise.all(
+    toolCalls.map(async (call) => {
+      assertNotAborted(signal);
+      const key = canonicalToolKey(call.name, call.argumentsJson);
+      let pending = cache.get(key);
+      if (!pending) {
+        pending = executeTool(call.name, call.argumentsJson, signal).catch(
+          (err) => `Tool error: ${(err as Error).message}`,
+        );
+        cache.set(key, pending);
+      }
+      const content = await pending;
+      return { role: 'tool' as const, content, toolCallId: call.id };
+    }),
+  );
+  return results;
+}
+
 /**
  * 所有需要结构化 JSON 输出的任务（pr_summary / file_explanation / pr_review）共用核心循环：
- * 工具循环 + JSON 提取 + 1 次自动修复重试。
+ * 并行只读工具循环 + 工具去重缓存 + JSON Mode + JSON 提取 + 1 次自动修复重试。
  */
 export async function runStructuredAgentLoop<T>(
   opts: StructuredLoopOptions<T>,
@@ -47,14 +129,22 @@ export async function runStructuredAgentLoop<T>(
   ];
   let inputTokens = 0;
   let outputTokens = 0;
-  const maxToolSteps = provider.maxToolSteps;
+  const hasTools = opts.tools.length > 0;
+  const maxToolSteps = hasTools ? Math.max(1, opts.maxSteps ?? provider.maxToolSteps) : 1;
+  // 仅在显式要求时启用 json_object（GLM/DeepSeek/vLLM 等推理模型开启 response_format 易出现 content 为空或截断）
+  const allowJsonMode = opts.jsonMode === true;
+  const toolCache = new Map<string, Promise<string>>();
+  const startedAt = Date.now();
+  const labelPrefix = opts.taskLabel ? `${opts.taskLabel} · ` : '';
 
   assertNotAborted(signal);
   let finalContent: string | null = null;
+  let finalFinishReason: string | undefined;
 
   for (let step = 0; step < maxToolSteps; step += 1) {
     assertNotAborted(signal);
     const lastStep = step === maxToolSteps - 1;
+    const stepTools = lastStep ? [] : opts.tools;
     const stepMessages = [...messages];
     if (lastStep && messages[messages.length - 1]?.role === 'tool') {
       stepMessages.push({
@@ -62,12 +152,22 @@ export async function runStructuredAgentLoop<T>(
         content: '工具调用步数已达上限，请立即基于现有信息输出最终 JSON，不要再调用工具。',
       });
     }
+    if (step > 0 || opts.taskLabel) {
+      await emit(onEvent, {
+        type: 'progress',
+        stage: 'llm',
+        message: `${labelPrefix}第 ${step + 1} 轮推理中${step > 0 ? `（已耗时 ${formatElapsed(startedAt)}）` : '…'}`,
+      });
+    }
+    // 全程使用 stream: true 保持长连接活跃，避免推理模型长耗时被代理/网关/undici 空闲断连（fetch failed）
     const stepResult = await client.complete({
       baseUrl: provider.baseUrl,
       apiKey: provider.apiKey,
       model: provider.model,
       messages: stepMessages,
-      tools: lastStep ? [] : opts.tools,
+      tools: stepTools,
+      jsonMode: allowJsonMode && stepTools.length === 0,
+      stream: true,
       temperature: provider.temperature,
       maxTokens: provider.maxTokens,
       extraHeaders: provider.extraHeaders,
@@ -82,31 +182,20 @@ export async function runStructuredAgentLoop<T>(
         content: stepResult.content,
         toolCalls: stepResult.toolCalls,
       });
-      for (const call of stepResult.toolCalls) {
-        if (signal.aborted) {
-          throw new AppError(499, 'TASK_ABORTED', '任务已被用户中止');
-        }
-        let argsPreview = '';
-        try {
-          argsPreview = JSON.stringify(JSON.parse(call.argumentsJson || '{}')).slice(0, 120);
-        } catch {
-          argsPreview = call.argumentsJson.slice(0, 120);
-        }
-        await emit(onEvent, { type: 'tool_call', tool: call.name, summary: `${call.name} ${argsPreview}` });
-        let resultText: string;
-        try {
-          resultText = await executeTool(call.name, call.argumentsJson, signal);
-        } catch (err) {
-          // 工具报错不崩任务，将错误文本作为 tool 结果返回给模型
-          resultText = `Tool error: ${(err as Error).message}`;
-        }
-        messages.push({ role: 'tool', content: resultText, toolCallId: call.id });
-      }
+      const toolMessages = await executeToolCallsParallel(
+        stepResult.toolCalls,
+        executeTool,
+        toolCache,
+        signal,
+        onEvent,
+      );
+      messages.push(...toolMessages);
       continue;
     }
 
     // 无工具调用 → 进入 JSON 校验阶段
     finalContent = stepResult.content;
+    finalFinishReason = stepResult.finishReason;
     break;
   }
 
@@ -122,20 +211,29 @@ export async function runStructuredAgentLoop<T>(
   let attempt = parseWithSchema(finalContent, schema);
   if (attempt.data === undefined) {
     assertNotAborted(signal);
-    const retryMessages: LlmMessage[] = [
-      ...messages,
-      { role: 'assistant', content: finalContent },
-      {
-        role: 'user',
-        content: `你的输出未通过格式校验：${attempt.errorDetail}。请仅输出符合要求格式的纯 JSON，不要附加任何解释文字。`,
-      },
-    ];
+    const truncatedByLength = finalFinishReason === 'length';
+    const isEmpty = finalContent.trim().length === 0;
+    const repairPrompt = truncatedByLength
+      ? '你的上一次输出达到最大 Token 上限被截断，导致 JSON 未闭合。请显著精简每条描述字数，确保完整输出闭合的纯 JSON，不要附加解释文字。'
+      : isEmpty
+        ? '你的上一次回复内容为空。请直接输出符合要求格式的纯 JSON，不要附加任何解释文字。'
+        : `你的输出未通过格式校验：${attempt.errorDetail}。请仅输出符合要求格式的纯 JSON，不要附加任何解释文字。`;
+
+    const retryMessages: LlmMessage[] = isEmpty
+      ? [...messages, { role: 'user', content: repairPrompt }]
+      : [
+          ...messages,
+          { role: 'assistant', content: finalContent },
+          { role: 'user', content: repairPrompt },
+        ];
     const retry = await client.complete({
       baseUrl: provider.baseUrl,
       apiKey: provider.apiKey,
       model: provider.model,
       messages: retryMessages,
       tools: [],
+      jsonMode: false,
+      stream: true,
       temperature: provider.temperature,
       maxTokens: provider.maxTokens,
       extraHeaders: provider.extraHeaders,
@@ -145,7 +243,16 @@ export async function runStructuredAgentLoop<T>(
     outputTokens += retry.usage?.outputTokens ?? 0;
     attempt = parseWithSchema(retry.content, schema);
     if (attempt.data === undefined) {
-      throw llmFormatError(attempt.errorDetail ?? 'unknown');
+      const reasonTag = retry.finishReason === 'length'
+        ? '（输出被 max_tokens 截断，可在设置页适当调大 maxTokens）'
+        : retry.content.trim().length === 0
+          ? '（模型返回内容为空）'
+          : '';
+      console.warn(
+        `[DeepViewer] JSON format validation failed (model=${provider.model}, finishReason=${retry.finishReason ?? finalFinishReason ?? 'unknown'}, len=${retry.content.length}):`,
+        retry.content.slice(0, 300),
+      );
+      throw llmFormatError(`${attempt.errorDetail ?? 'unknown'}${reasonTag}`);
     }
   }
   const finalData: T = attempt.data;
@@ -181,15 +288,17 @@ export async function runStreamingToolLoop(
   let inputTokens = 0;
   let outputTokens = 0;
   let finalContent = '';
+  const toolCache = new Map<string, Promise<string>>();
 
   for (let step = 0; step < opts.maxToolSteps; step += 1) {
     assertNotAborted(signal);
+    const lastStep = step === opts.maxToolSteps - 1;
     const stepResult = await client.complete({
       baseUrl: provider.baseUrl,
       apiKey: provider.apiKey,
       model: provider.model,
       messages,
-      tools: opts.tools,
+      tools: lastStep ? [] : opts.tools,
       temperature: provider.temperature,
       maxTokens: provider.maxTokens,
       extraHeaders: provider.extraHeaders,
@@ -221,17 +330,14 @@ export async function runStreamingToolLoop(
       content: stepResult.content,
       toolCalls: stepResult.toolCalls,
     });
-    for (const call of stepResult.toolCalls) {
-      assertNotAborted(signal);
-      await emit(onEvent, { type: 'tool_call', tool: call.name, summary: `${call.name} ${call.argumentsJson.slice(0, 120)}` });
-      let resultText: string;
-      try {
-        resultText = await executeTool(call.name, call.argumentsJson, signal);
-      } catch (err) {
-        resultText = `Tool error: ${(err as Error).message}`;
-      }
-      messages.push({ role: 'tool', content: resultText, toolCallId: call.id });
-    }
+    const toolMessages = await executeToolCallsParallel(
+      stepResult.toolCalls,
+      executeTool,
+      toolCache,
+      signal,
+      onEvent,
+    );
+    messages.push(...toolMessages);
   }
 
   await emit(onEvent, { type: 'usage', inputTokens, outputTokens });
@@ -286,7 +392,7 @@ export function eventsToAsyncIterable<T>(
 // ---------- Provider 实现（具体任务编排见 tasks/*.task.ts） ----------
 
 import { runPrSummaryTask } from './tasks/pr-summary.task.js';
-import { runFileExplainTask } from './tasks/file-explain.task.js';
+import { runFileExplainTask, runBatchNonBusinessExplainTask } from './tasks/file-explain.task.js';
 import { runPrReviewTask } from './tasks/pr-review.task.js';
 import { runCommentDiscussTask } from './tasks/comment-discuss.task.js';
 import { runReviewSummaryTask } from './tasks/review-summary.task.js';
@@ -301,6 +407,9 @@ export const builtinLlmAgentProvider: AgentProvider = {
           break;
         case 'file_explanation':
           await runFileExplainTask(providerConfig, input, signal, emit);
+          break;
+        case 'file_explanation_batch':
+          await runBatchNonBusinessExplainTask(providerConfig, input, signal, emit);
           break;
         case 'pr_review':
           await runPrReviewTask(providerConfig, input, signal, emit);

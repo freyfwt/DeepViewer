@@ -1,7 +1,8 @@
 import type { SummaryLang } from '@deepviewer/shared';
 import type { AgentInternalEvent, AgentTaskInput, ResolvedProviderConfig } from '../types.js';
-import { runStructuredAgentLoop } from '../builtin.provider.js';
+import { runStructuredAgentLoop, createLlmClientFor } from '../builtin.provider.js';
 import { createToolExecutor } from '../tools.js';
+import { buildRepoTreeSummary } from '../context-builder.js';
 import { PrSummaryOutputSchema, type PrSummaryOutput } from '../registry.js';
 
 const LANG_INSTRUCTIONS: Record<SummaryLang, string> = {
@@ -11,11 +12,14 @@ const LANG_INSTRUCTIONS: Record<SummaryLang, string> = {
     '每个字段先给简体中文，空一行后给对应英文对照（代码标识符、文件路径保留原文）。',
 };
 
-function renderDiffOverview(input: Extract<AgentTaskInput, { kind: 'pr_summary' }>): string {
+function renderDiffOverview(
+  input: Extract<AgentTaskInput, { kind: 'pr_summary' }>,
+): { text: string; truncated: boolean; truncatedCount: number } {
   const { ctx } = input;
-  const budget = 40_000;
+  const budget = 48_000;
   const parts: string[] = [];
   let used = 0;
+  let truncatedCount = 0;
   // 优先保留非忽略业务文件 Diff
   const ordered = [
     ...ctx.diffFiles.filter((f) => !f.isIgnored && !f.isBinary && !f.isNonBusiness),
@@ -32,13 +36,14 @@ function renderDiffOverview(input: Extract<AgentTaskInput, { kind: 'pr_summary' 
     }
     const text = section.join('\n');
     if (used + text.length > budget) {
-      parts.push(`### FILE: ${file.path} —（Diff 过长已截略，可用 read_file 工具查证）`);
+      truncatedCount += 1;
+      parts.push(`### FILE: ${file.path} —（Diff 超预算已截略，仅当为核心文件且必要时用 read_file 查阅）`);
       continue;
     }
     parts.push(text);
     used += text.length;
   }
-  return parts.join('\n\n');
+  return { text: parts.join('\n\n'), truncated: truncatedCount > 0, truncatedCount };
 }
 
 function inferCategory(filePath: string, isNonBusiness: boolean): 'core' | 'adapter' | 'config' | 'test' | 'docs' {
@@ -75,10 +80,16 @@ export async function runPrSummaryTask(
   emit: (event: AgentInternalEvent) => void | Promise<void>,
 ): Promise<void> {
   const { ctx, lang, customPrompt } = input;
-  const diffOverview = renderDiffOverview(input);
+  const overview = renderDiffOverview(input);
+  const repoTree = buildRepoTreeSummary(ctx.worktreeDir, 60);
+  const toolGuidance = overview.truncated
+    ? `有 ${overview.truncatedCount} 个文件 Diff 被截略：若需确认截略的核心文件，可在 1 轮内并行调用 read_file/search_code，否则直接输出最终 JSON。`
+    : '本次 PR 的全部文本 Diff 均已完整提供，请直接一步产出最终 JSON，无需探索仓库。';
+
   const system = `${customPrompt}
 
 语言指令：${LANG_INSTRUCTIONS[lang]}
+执行效率要求：${toolGuidance}
 
 严格输出以下 JSON Schema（字段名不得更改，仅输出纯 JSON）：
 {
@@ -109,12 +120,12 @@ Commit 数：${ctx.prMeta.commitsCount}；变更文件：${ctx.prMeta.changedFil
 
 ## PR 描述
 ${ctx.prMeta.body || '（无描述）'}
-
+${repoTree ? `\n## 仓库顶层目录\n${repoTree}\n` : ''}
 ## 变更文件清单
 ${fileSummaries}
 
-## 核心 Diff 概览（截断至 40,000 字符；可用 read_file / search_code 工具查证上下文）
-${diffOverview || '（无文本 Diff）'}`;
+## Diff 概览${overview.truncated ? `（48,000 字符预算内完整展示核心变更，${overview.truncatedCount} 个文件已截略）` : '（完整）'}
+${overview.text || '（无文本 Diff）'}`;
 
   const executor = createToolExecutor({
     worktreeDir: ctx.worktreeDir,
@@ -122,18 +133,24 @@ ${diffOverview || '（无文本 Diff）'}`;
     mergeBaseSha: ctx.mergeBaseSha,
   });
 
+  // Diff 未截断时走 0-tool 单次直出快路径；仅截断时开放只读查证并严控步数
+  const scopedTools = overview.truncated ? executor.selectSpecs(['read_file', 'search_code']) : [];
+  const maxSteps = overview.truncated ? Math.min(providerConfig.maxToolSteps, 3) : 1;
+
   const result = await runStructuredAgentLoop({
-    client: (await import('../builtin.provider.js')).createLlmClientFor(providerConfig.protocol),
+    client: createLlmClientFor(providerConfig.protocol),
     provider: providerConfig,
     systemPrompt: system,
     userPrompt: user,
-    tools: executor.specs,
+    tools: scopedTools,
+    maxSteps,
+    taskLabel: 'PR 概览摘要',
     executeTool: (name, argsJson, sig) => executor.execute(name, argsJson, sig),
     schema: PrSummaryOutputSchema,
     signal,
     onEvent: async (event) => {
-      if (event.type === 'tool_call') {
-        await emit({ type: 'tool_call', tool: event.tool, summary: event.summary });
+      if (event.type === 'tool_call' || event.type === 'progress') {
+        await emit(event);
       }
     },
   });

@@ -410,3 +410,364 @@ describe('openai responses client', () => {
     expect(parsed.usage).toEqual({ inputTokens: 120, outputTokens: 45 });
   });
 });
+
+describe('harness optimizations (parallel tools, dedup, context preloader, fallbacks)', () => {
+  const providerConfig = {
+    id: 'p1',
+    name: 'test',
+    kind: 'builtin_llm' as const,
+    protocol: 'openai' as const,
+    baseUrl: 'http://localhost',
+    model: 'test-model',
+    hasApiKey: true,
+    apiKey: 'key',
+    temperature: 0.2,
+    maxToolSteps: 25,
+    maxTokens: 8192,
+    extraHeaders: {},
+    createdAt: '',
+    updatedAt: '',
+  };
+
+  it('executes tool calls in parallel, deduplicates identical canonical calls, and preserves order', async () => {
+    const requests: Array<{ messages: unknown[]; tools?: unknown[]; jsonMode?: boolean }> = [];
+    let turn = 0;
+    const client = {
+      async complete(opts: { messages: unknown[]; tools?: unknown[]; jsonMode?: boolean }) {
+        requests.push({ messages: opts.messages, tools: opts.tools, jsonMode: opts.jsonMode });
+        turn += 1;
+        if (turn === 1) {
+          return {
+            content: '',
+            toolCalls: [
+              { id: 'c1', name: 'read_file', argumentsJson: '{"path":"a.ts","startLine":1}' },
+              { id: 'c2', name: 'search_code', argumentsJson: '{"query":"foo"}' },
+              // 与 c1 参数语义相同（键序不同），应命中去重缓存
+              { id: 'c3', name: 'read_file', argumentsJson: '{"startLine":1,"path":"a.ts"}' },
+            ],
+          };
+        }
+        return { content: '{"ok":true}', toolCalls: [] };
+      },
+    };
+
+    let active = 0;
+    let maxConcurrent = 0;
+    const executed: string[] = [];
+    const result = await runStructuredAgentLoop({
+      client,
+      provider: providerConfig,
+      systemPrompt: 'sys',
+      userPrompt: 'u',
+      tools: [{ name: 'read_file', description: '', parameters: {} }],
+      maxSteps: 3,
+      executeTool: async (name, argsJson) => {
+        active += 1;
+        maxConcurrent = Math.max(maxConcurrent, active);
+        executed.push(`${name}:${argsJson}`);
+        await new Promise((r) => setTimeout(r, 25));
+        active -= 1;
+        return `res:${name}`;
+      },
+      schema: z.object({ ok: z.boolean() }),
+      signal,
+    });
+
+    expect(result.data).toEqual({ ok: true });
+    expect(maxConcurrent).toBe(2);
+    expect(executed).toHaveLength(2);
+    const toolMsgs = (requests[1]!.messages as Array<{ role: string; toolCallId?: string; content: string }>).filter(
+      (m) => m.role === 'tool',
+    );
+    expect(toolMsgs.map((m) => m.toolCallId)).toEqual(['c1', 'c2', 'c3']);
+    expect(toolMsgs[0]!.content).toBe('res:read_file');
+    expect(toolMsgs[2]!.content).toBe('res:read_file');
+  });
+
+  it('respects maxSteps override and keeps jsonMode off by default for reasoning-model compatibility', async () => {
+    const requests: Array<{ tools?: unknown[]; jsonMode?: boolean }> = [];
+    const client = {
+      async complete(opts: { tools?: unknown[]; jsonMode?: boolean }) {
+        requests.push({ tools: opts.tools, jsonMode: opts.jsonMode });
+        if (requests.length === 1) {
+          return { content: '', toolCalls: [{ id: 'c1', name: 'read_file', argumentsJson: '{}' }] };
+        }
+        return { content: '{"ok":true}', toolCalls: [] };
+      },
+    };
+    const res = await runStructuredAgentLoop({
+      client,
+      provider: providerConfig,
+      systemPrompt: 'sys',
+      userPrompt: 'u',
+      tools: [{ name: 'read_file', description: '', parameters: {} }],
+      maxSteps: 2,
+      executeTool: async () => 'done',
+      schema: z.object({ ok: z.boolean() }),
+      signal,
+    });
+    expect(res.data).toEqual({ ok: true });
+    expect(requests[0]!.jsonMode).toBe(false);
+    expect(requests[1]!.tools).toEqual([]);
+    expect(requests[1]!.jsonMode).toBe(false);
+  });
+
+  it('extracts JSON after prose braces and strips <think> blocks', () => {
+    expect(jsonRepair.extractJson('针对 {foo} 变量的修改如下：{"a": 1}')).toEqual({ a: 1 });
+    expect(jsonRepair.extractJson('<think>先思考 {invalid}</think>\n{"a": 2}')).toEqual({ a: 2 });
+  });
+
+  it('recovers JSON from reasoning_content when OpenAI reasoning model returns empty content', async () => {
+    const { createOpenAiClient } = await import('../src/agent/llm-clients/openai.client.js');
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: { content: '', reasoning_content: '思考完毕\n{"ok":true}' },
+            },
+          ],
+        }),
+        { status: 200 },
+      )) as typeof fetch;
+    try {
+      const client = createOpenAiClient();
+      const res = await client.complete({
+        baseUrl: 'http://fake.local/v1',
+        apiKey: 'k',
+        model: 'glm-5.3-flash',
+        messages: [{ role: 'user', content: 'hi' }],
+        temperature: 0.2,
+        maxTokens: 100,
+        signal,
+      });
+      expect(res.finishReason).toBe('stop');
+      expect(jsonRepair.extractJson(res.content)).toEqual({ ok: true });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('preloads full small files and windowed hunk context for large files safely', async () => {
+    const { buildExpandedFileContext, buildRepoTreeSummary, sortFilesByReadingOrder } = await import(
+      '../src/agent/context-builder.js'
+    );
+    const small = buildExpandedFileContext(wtDir, {
+      path: 'src/helper.ts',
+      status: 'modified',
+      additions: 1,
+      deletions: 0,
+      isBinary: false,
+      isIgnored: false,
+      isNonBusiness: false,
+      fileBlobSha: null,
+      fileHunkHash: 'h1',
+      hunks: [],
+      legalLeftLines: [],
+      legalRightLines: [1],
+    });
+    expect(small).toContain('完整文件');
+    expect(small).toContain('L1: export function helper');
+
+    const large = buildExpandedFileContext(wtDir, {
+      path: 'src/auth.ts',
+      status: 'modified',
+      additions: 1,
+      deletions: 0,
+      isBinary: false,
+      isIgnored: false,
+      isNonBusiness: false,
+      fileBlobSha: null,
+      fileHunkHash: 'h2',
+      hunks: [
+        {
+          header: '@@ -120,1 +120,1 @@',
+          oldStart: 120,
+          oldCount: 1,
+          newStart: 120,
+          newCount: 1,
+          lines: [{ type: 'add', content: 'line 120', oldLine: null, newLine: 120 }],
+        },
+      ],
+      legalLeftLines: [],
+      legalRightLines: [120],
+    });
+    expect(large).toContain('L1: line 1');
+    expect(large).toContain('L120: line 120');
+    expect(large).toContain('省略');
+
+    expect(
+      buildExpandedFileContext(wtDir, {
+        path: '../outside.ts',
+        status: 'modified',
+        additions: 1,
+        deletions: 0,
+        isBinary: false,
+        isIgnored: false,
+        isNonBusiness: false,
+        fileBlobSha: null,
+        fileHunkHash: 'h3',
+        hunks: [],
+        legalLeftLines: [],
+        legalRightLines: [],
+      }),
+    ).toBeNull();
+
+    const tree = buildRepoTreeSummary(wtDir);
+    expect(tree).toContain('src/auth.ts');
+    expect(tree).not.toContain('.git');
+
+    const sorted = sortFilesByReadingOrder(
+      [
+        { path: 'README.md', isNonBusiness: true },
+        { path: 'src/b.ts', isNonBusiness: false },
+        { path: 'src/a.ts', isNonBusiness: false },
+      ] as never,
+      [{ filePath: 'src/b.ts' }],
+    );
+    expect(sorted.map((f) => f.path)).toEqual(['src/b.ts', 'src/a.ts', 'README.md']);
+  });
+
+  it('falls back cleanly when OpenAI gateway rejects response_format json_object', async () => {
+    const { createOpenAiClient } = await import('../src/agent/llm-clients/openai.client.js');
+    const origFetch = globalThis.fetch;
+    const bodies: Array<Record<string, unknown>> = [];
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      bodies.push(body);
+      if (body['response_format']) {
+        return new Response('{"error":"response_format json_object not supported"}', { status: 400 });
+      }
+      return new Response(JSON.stringify({ choices: [{ message: { content: '{"ok":true}' } }] }), { status: 200 });
+    }) as typeof fetch;
+
+    try {
+      const client = createOpenAiClient();
+      const res = await client.complete({
+        baseUrl: 'http://fake.local/v1',
+        apiKey: 'k',
+        model: 'm',
+        messages: [{ role: 'user', content: 'hi' }],
+        temperature: 0,
+        maxTokens: 100,
+        jsonMode: true,
+        signal,
+      });
+      expect(res.content).toBe('{"ok":true}');
+      expect(bodies).toHaveLength(2);
+      expect(bodies[0]!['response_format']).toEqual({ type: 'json_object' });
+      expect(bodies[1]!['response_format']).toBeUndefined();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('auto-clamps max_tokens when gateway rejects high values with HTTP 400', async () => {
+    const { createOpenAiClient, parseMaxTokensCeiling } = await import(
+      '../src/agent/llm-clients/openai.client.js'
+    );
+    expect(parseMaxTokensCeiling('max_tokens must be <= 65536', 1048576)).toBe(65536);
+    expect(parseMaxTokensCeiling('valid range is [1, 16384]', 65536)).toBe(16384);
+    expect(parseMaxTokensCeiling('max_tokens invalid', 65536)).toBeNull();
+
+    const origFetch = globalThis.fetch;
+    const seenMax: Array<unknown> = [];
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      seenMax.push(body['max_tokens']);
+      if (Number(body['max_tokens']) > 16384) {
+        return new Response('{"error":"max_tokens must be in [1, 16384]"}', { status: 400 });
+      }
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), { status: 200 });
+    }) as typeof fetch;
+
+    try {
+      const client = createOpenAiClient();
+      const res = await client.complete({
+        baseUrl: 'http://fake.local/v1',
+        apiKey: 'k',
+        model: 'gpt-4o',
+        messages: [{ role: 'user', content: 'hi' }],
+        temperature: 0.2,
+        maxTokens: 65536,
+        signal,
+      });
+      expect(res.content).toBe('ok');
+      expect(seenMax).toEqual([65536, 16384]);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('retries transient fetch failed errors and surfaces underlying cause on exhaustion', async () => {
+    const { fetchLlmWithRetry } = await import('../src/agent/llm-clients/http.js');
+    const origFetch = globalThis.fetch;
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      if (calls === 1) {
+        const err = new TypeError('fetch failed') as TypeError & { cause?: unknown };
+        err.cause = Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' });
+        throw err;
+      }
+      return new Response('ok', { status: 200 });
+    }) as typeof fetch;
+    try {
+      const res = await fetchLlmWithRetry('https://open.bigmodel.cn/api/v4/chat/completions', { method: 'POST' }, signal, 2);
+      expect(res.status).toBe(200);
+      expect(calls).toBe(2);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    globalThis.fetch = (async () => {
+      const err = new TypeError('fetch failed') as TypeError & { cause?: unknown };
+      err.cause = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+      throw err;
+    }) as typeof fetch;
+    try {
+      await expect(
+        fetchLlmWithRetry('https://open.bigmodel.cn/api/v4/chat/completions', { method: 'POST' }, signal, 0),
+      ).rejects.toMatchObject({
+        code: 'LLM_API_ERROR',
+        message: expect.stringContaining('ECONNREFUSED'),
+      });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('parses streamed OpenAI SSE with reasoning_content fallback when content is empty', async () => {
+    const { createOpenAiClient } = await import('../src/agent/llm-clients/openai.client.js');
+    const origFetch = globalThis.fetch;
+    const ssePayload = [
+      'data: {"choices":[{"delta":{"reasoning_content":"思考\\n{\\"ok\\":true}"}}]}\n\n',
+      'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n',
+      'data: [DONE]\n\n',
+    ].join('');
+    globalThis.fetch = (async () =>
+      new Response(ssePayload, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      })) as typeof fetch;
+    try {
+      const client = createOpenAiClient();
+      const res = await client.complete({
+        baseUrl: 'http://fake.local/v1',
+        apiKey: 'k',
+        model: 'glm-5.3-flash',
+        messages: [{ role: 'user', content: 'hi' }],
+        temperature: 0.2,
+        maxTokens: 100,
+        stream: true,
+        signal,
+      });
+      expect(res.finishReason).toBe('stop');
+      expect(jsonRepair.extractJson(res.content)).toEqual({ ok: true });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+});

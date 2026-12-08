@@ -97,7 +97,7 @@ export function createProvider(input: UpsertProviderInput & { apiKey: string }):
       apiKeyEnc: input.apiKey ? encryptSecret(input.apiKey) : null,
       temperature: input.temperature ?? 0.2,
       maxToolSteps: input.maxToolSteps ?? 25,
-      maxTokens: input.maxTokens ?? 8192,
+      maxTokens: input.maxTokens ?? 65536,
       extraHeadersJson: JSON.stringify(input.extraHeaders ?? {}),
       createdAt: now,
       updatedAt: now,

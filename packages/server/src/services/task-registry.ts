@@ -11,7 +11,19 @@ export interface ActiveTaskSnapshot {
   message: string;
   current: number;
   total: number;
+  startedAt: number;
   lastToolCall?: string;
+}
+
+export interface TaskOutcomeSnapshot {
+  taskId: string;
+  kind: string;
+  scopeKey: string;
+  status: 'done' | 'error' | 'cancelled';
+  message: string;
+  startedAt: number;
+  finishedAt: number;
+  durationMs: number;
 }
 
 interface RunningTask {
@@ -22,6 +34,7 @@ interface RunningTask {
   message: string;
   current: number;
   total: number;
+  startedAt: number;
   lastToolCall?: string;
   subscribers: Set<(event: SseEvent) => void>;
   done: boolean;
@@ -29,10 +42,15 @@ interface RunningTask {
 
 export class TaskRegistry {
   private tasks = new Map<string, RunningTask>();
+  /** 按 `${scopeKey}::${kind}` 保留最近一次结束的任务摘要，刷新页面也能看到是正常跑完还是报错中断 */
+  private recentOutcomes = new Map<string, TaskOutcomeSnapshot>();
 
   create(kind: string, scopeKey?: string): RunningTask {
     const taskId = `tsk_${nanoid()}`;
     const controller = new AbortController();
+    if (scopeKey) {
+      this.recentOutcomes.delete(`${scopeKey}::${kind}`);
+    }
     const task: RunningTask = {
       taskId,
       kind,
@@ -41,6 +59,7 @@ export class TaskRegistry {
       message: '任务已启动...',
       current: 0,
       total: 0,
+      startedAt: Date.now(),
       subscribers: new Set(),
       done: false,
     };
@@ -67,6 +86,7 @@ export class TaskRegistry {
         message: task.message,
         current: task.current,
         total: task.total,
+        startedAt: task.startedAt,
         lastToolCall: task.lastToolCall,
       });
     }
@@ -76,8 +96,11 @@ export class TaskRegistry {
   publish(task: RunningTask, event: SseEvent): void {
     if (event.type === 'progress') {
       task.message = event.message;
-      task.current = event.current;
-      task.total = event.total;
+      // total > 0 才更新进度分母，避免子步推理提示覆盖外层 (current/total)
+      if (event.total > 0) {
+        task.current = event.current;
+        task.total = event.total;
+      }
     } else if (event.type === 'tool_call') {
       task.lastToolCall = event.summary || event.tool;
     }
@@ -100,6 +123,51 @@ export class TaskRegistry {
 
   get(taskId: string): RunningTask | undefined {
     return this.tasks.get(taskId);
+  }
+
+  recordOutcome(
+    task: RunningTask,
+    status: 'done' | 'error' | 'cancelled',
+    message: string,
+  ): void {
+    const finishedAt = Date.now();
+    const durationMs = Math.max(0, finishedAt - task.startedAt);
+    if (task.scopeKey) {
+      this.recentOutcomes.set(`${task.scopeKey}::${task.kind}`, {
+        taskId: task.taskId,
+        kind: task.kind,
+        scopeKey: task.scopeKey,
+        status,
+        message,
+        startedAt: task.startedAt,
+        finishedAt,
+        durationMs,
+      });
+      // 防止长期运行内存增长，保留最近 200 条
+      if (this.recentOutcomes.size > 200) {
+        const oldestKey = this.recentOutcomes.keys().next().value;
+        if (oldestKey) this.recentOutcomes.delete(oldestKey);
+      }
+    }
+    const sec = (durationMs / 1000).toFixed(1);
+    const prefix = `[DeepViewer][Task] ${status} kind=${task.kind} scope=${task.scopeKey ?? '-'} duration=${sec}s`;
+    if (status === 'error') {
+      console.warn(`${prefix} error=${message}`);
+    } else {
+      console.log(`${prefix} ${message}`);
+    }
+  }
+
+  listOutcomesByScope(scopeKey: string): TaskOutcomeSnapshot[] {
+    const out: TaskOutcomeSnapshot[] = [];
+    for (const outcome of this.recentOutcomes.values()) {
+      if (outcome.scopeKey === scopeKey) out.push(outcome);
+    }
+    return out.sort((a, b) => b.finishedAt - a.finishedAt);
+  }
+
+  clearOutcome(scopeKey: string, kind: string): boolean {
+    return this.recentOutcomes.delete(`${scopeKey}::${kind}`);
   }
 
   finish(taskId: string): void {
@@ -226,7 +294,9 @@ export function attachSseToTask(c: Context, taskId: string): Response {
 export function runSseTask(
   c: Context,
   kind: string,
-  drive: (handle: SseTaskHandle) => Promise<{ stats?: { inputTokens?: number; outputTokens?: number } } | void>,
+  drive: (
+    handle: SseTaskHandle,
+  ) => Promise<{ stats?: { inputTokens?: number; outputTokens?: number }; summary?: string } | void>,
   opts: RunSseTaskOptions = {},
 ): Response {
   if (opts.detachOnDisconnect && opts.scopeKey) {
@@ -247,6 +317,12 @@ export function runSseTask(
     void (async () => {
       try {
         const ret = await drive({ taskId: task.taskId, signal: task.controller.signal, emit });
+        const summary = ret?.summary || task.message || '任务已完成';
+        taskRegistry.recordOutcome(
+          task,
+          task.controller.signal.aborted ? 'cancelled' : 'done',
+          task.controller.signal.aborted ? '任务已取消' : summary,
+        );
         taskRegistry.publish(task, { type: 'done', taskId: task.taskId, stats: ret?.stats });
       } catch (err) {
         const code = err instanceof AppError ? err.code : 'INTERNAL_ERROR';
@@ -254,6 +330,8 @@ export function runSseTask(
           err instanceof AppError
             ? err.message
             : ((err as Error)?.message ?? '任务执行失败');
+        const cancelled = code === 'TASK_ABORTED' || task.controller.signal.aborted;
+        taskRegistry.recordOutcome(task, cancelled ? 'cancelled' : 'error', message);
         taskRegistry.publish(task, { type: 'error', taskId: task.taskId, code, message });
       } finally {
         taskRegistry.finish(task.taskId);

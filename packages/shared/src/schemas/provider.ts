@@ -10,6 +10,9 @@ export type AgentProviderKind = z.infer<typeof AgentProviderKindSchema>;
 export const LlmProtocolSchema = z.enum(['openai', 'openai_responses', 'anthropic']);
 export type LlmProtocol = z.infer<typeof LlmProtocolSchema>;
 
+export const DEFAULT_MAX_TOKENS = 65_536;
+export const MAX_ALLOWED_TOKENS = 1_048_576;
+
 export const AgentProviderConfigSchema = z.object({
   id: z.string(),
   name: z.string().min(1),
@@ -20,7 +23,7 @@ export const AgentProviderConfigSchema = z.object({
   hasApiKey: z.boolean(), // 接口永不回传明文 apiKey
   temperature: z.number().min(0).max(2).default(0.2),
   maxToolSteps: z.number().int().min(1).max(60).default(25),
-  maxTokens: z.number().int().min(512).max(65536).default(8192),
+  maxTokens: z.number().int().min(512).max(MAX_ALLOWED_TOKENS).default(DEFAULT_MAX_TOKENS),
   extraHeaders: z.record(z.string()).default({}),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -36,7 +39,7 @@ export const UpsertProviderInputSchema = z.object({
   apiKey: z.string().optional(), // 新建时必填（Ollama 可传 "ollama"）；编辑不传则保留旧值
   temperature: z.number().min(0).max(2).default(0.2),
   maxToolSteps: z.number().int().min(1).max(60).default(25),
-  maxTokens: z.number().int().min(512).max(65536).default(8192),
+  maxTokens: z.number().int().min(512).max(MAX_ALLOWED_TOKENS).default(DEFAULT_MAX_TOKENS),
   extraHeaders: z.record(z.string()).default({}),
 });
 export type UpsertProviderInput = z.infer<typeof UpsertProviderInputSchema>;

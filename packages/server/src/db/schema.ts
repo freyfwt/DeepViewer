@@ -17,7 +17,7 @@ export const agentProviders = sqliteTable('agent_providers', {
   apiKeyEnc: text('api_key_enc'), // AES-256-GCM 密文 (base64)
   temperature: real('temperature').notNull().default(0.2),
   maxToolSteps: integer('max_tool_steps').notNull().default(25),
-  maxTokens: integer('max_tokens').notNull().default(8192),
+  maxTokens: integer('max_tokens').notNull().default(65536),
   extraHeadersJson: text('extra_headers_json').notNull().default('{}'),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),

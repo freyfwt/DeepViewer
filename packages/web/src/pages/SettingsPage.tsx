@@ -708,7 +708,7 @@ function ProviderEditorModal({ provider, onClose }: { provider: AgentProviderCon
     apiKey: '',
     temperature: provider?.temperature ?? 0.2,
     maxToolSteps: provider?.maxToolSteps ?? 25,
-    maxTokens: provider?.maxTokens ?? 8192,
+    maxTokens: provider?.maxTokens ?? 65536,
   });
   const [error, setError] = useState<string | null>(null);
 
@@ -826,7 +826,7 @@ function ProviderEditorModal({ provider, onClose }: { provider: AgentProviderCon
               <input
                 type="number"
                 min={512}
-                max={65536}
+                max={1048576}
                 value={form.maxTokens}
                 onChange={(e) => setForm({ ...form, maxTokens: Number(e.target.value) })}
                 className="mt-1 w-full rounded-md border border-[#2a3247] bg-[#0f1420] px-3 py-2 text-sm text-slate-200"

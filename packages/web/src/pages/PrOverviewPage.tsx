@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArrowRight, ExternalLink, FileText, RefreshCw, Sparkles } from 'lucide-react';
 import type { PrDetailMeta, PrSummary, RemotePrComment, SummaryLang } from '@deepviewer/shared';
-import { api, cancelTask, consumeSsePost } from '../lib/api.js';
+import { api, cancelTask, consumeSseGet, consumeSsePost } from '../lib/api.js';
 import { qk } from '../lib/query-keys.js';
 import { useWorkbenchStore, applyTaskEvent } from '../stores/workbench.store.js';
 
@@ -113,6 +113,75 @@ export function PrOverviewPage() {
       setRunningTask('summary', null);
     },
   });
+
+  // 页面刷新或切回时，自动重连正在后台运行的 sync / summary 任务
+  useEffect(() => {
+    if (!repoId || !prNumber) return;
+    let unmounted = false;
+    const controllers: AbortController[] = [];
+
+    void api<
+      Array<{
+        taskId: string;
+        kind: string;
+        message: string;
+        current: number;
+        total: number;
+        lastToolCall?: string;
+      }>
+    >(`/api/prs/${repoId}/${prNumber}/tasks`)
+      .then((activeTasks) => {
+        if (unmounted) return;
+        for (const t of activeTasks) {
+          if (t.kind !== 'sync' && t.kind !== 'summary') continue;
+          const kind = t.kind;
+          if (useWorkbenchStore.getState().runningTasks[kind]?.taskId === t.taskId) continue;
+          const controller = new AbortController();
+          controllers.push(controller);
+          setRunningTask(kind, {
+            taskId: t.taskId,
+            message: t.message,
+            current: t.current,
+            total: t.total,
+            lastToolCall: t.lastToolCall,
+            abortController: controller,
+          });
+          void consumeSseGet(
+            `/api/tasks/${encodeURIComponent(t.taskId)}/stream`,
+            {
+              onEvent: (event) => {
+                if (unmounted) return;
+                applyTaskEvent(kind, event, { setRunningTask, updateRunningTask }, controller);
+                if (event.type === 'pr_summary') {
+                  queryClient.setQueryData<OverviewResponse>(
+                    qk.prOverview(repoId, Number(prNumber)),
+                    (old) =>
+                      old ? { ...old, summaries: { ...old.summaries, [event.summary.lang]: event.summary } } : old,
+                  );
+                } else if (event.type === 'error') {
+                  if (kind === 'sync') setSyncError({ code: event.code, message: event.message });
+                  else setSummaryError({ code: event.code, message: event.message });
+                }
+              },
+            },
+            controller.signal,
+          ).finally(() => {
+            if (unmounted) return;
+            if (useWorkbenchStore.getState().runningTasks[kind]?.taskId === t.taskId) {
+              setRunningTask(kind, null);
+            }
+            void queryClient.invalidateQueries({ queryKey: qk.prOverview(repoId, Number(prNumber)) });
+          });
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      unmounted = true;
+      for (const c of controllers) c.abort();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [repoId, prNumber]);
 
   const runningSummary = useWorkbenchStore((s) => s.runningTasks['summary']);
   const runningSync = useWorkbenchStore((s) => s.runningTasks['sync']);

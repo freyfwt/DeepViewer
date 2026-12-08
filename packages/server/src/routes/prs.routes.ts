@@ -90,34 +90,39 @@ prsRoutes.post('/api/prs/:repoId/:prNumber/sync', async (c) => {
   const repoId = c.req.param('repoId');
   const prNumber = Number(c.req.param('prNumber'));
   const body = (await c.req.json().catch(() => ({}))) as { force?: boolean };
-  return runSseTask(c, 'sync', async ({ signal, emit, taskId }) => {
-    let lastStats = '';
-    const result = await syncPrWorktree({
-      repoId,
-      prNumber,
-      force: body.force,
-      signal,
-      onProgress: async (info) => {
-        await emit({
-          type: 'progress',
-          taskId,
-          stage: info.stage,
-          current: info.current,
-          total: info.total,
-          message: info.message,
-        });
-      },
-    });
-    lastStats = `同步完成：复用 ${result.explanationsInherited} 个文件导读缓存；${result.commentsMigrated} 条意见保留；${result.commentsOutdated} 条旧意见标记过期`;
-    await emit({
-      type: 'progress',
-      taskId,
-      stage: 'done',
-      current: 3,
-      total: 3,
-      message: lastStats,
-    });
-  });
+  return runSseTask(
+    c,
+    'sync',
+    async ({ signal, emit, taskId }) => {
+      let lastStats = '';
+      const result = await syncPrWorktree({
+        repoId,
+        prNumber,
+        force: body.force,
+        signal,
+        onProgress: async (info) => {
+          await emit({
+            type: 'progress',
+            taskId,
+            stage: info.stage,
+            current: info.current,
+            total: info.total,
+            message: info.message,
+          });
+        },
+      });
+      lastStats = `同步完成：复用 ${result.explanationsInherited} 个文件导读缓存；${result.commentsMigrated} 条意见保留；${result.commentsOutdated} 条旧意见标记过期`;
+      await emit({
+        type: 'progress',
+        taskId,
+        stage: 'done',
+        current: 3,
+        total: 3,
+        message: lastStats,
+      });
+    },
+    { scopeKey: `${repoId}:${prNumber}`, detachOnDisconnect: true },
+  );
 });
 
 /** 本地解析的结构化 Diff + 合法行号范围 + 已有分析数据 */

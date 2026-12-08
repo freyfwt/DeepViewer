@@ -14,7 +14,7 @@ import {
 } from '../db/repositories/prs.repo.js';
 import { upsertExplanation, getByFile, markStatus } from '../db/repositories/explanations.repo.js';
 import { deleteUnpublishedAiComments, createComment } from '../db/repositories/comments.repo.js';
-import { runSseTask, taskRegistry } from '../services/task-registry.js';
+import { attachSseToTask, runSseTask, taskRegistry } from '../services/task-registry.js';
 import { syncPrWorktree, computeMergeBase } from '../services/pr-sync.service.js';
 import { parseGitDiff } from '../git/diff-parser.js';
 import { requireCacheDir, getBareRepoDir, getWorktreeDir } from '../git/cache-manager.js';
@@ -136,7 +136,10 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/summary', async (c) => {
   if (!parsed.success) throw validationError('参数不正确', parsed.error.issues);
   const { lang, providerId, force } = parsed.data;
 
-  return runSseTask(c, 'summary', async ({ signal, emit, taskId }) => {
+  return runSseTask(
+    c,
+    'summary',
+    async ({ signal, emit, taskId }) => {
     const settings = getSettings();
     const loaded = loadPr(repoId, prNumber);
 
@@ -182,7 +185,9 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/summary', async (c) => {
     });
     await emit({ type: 'pr_summary', taskId, summary });
     return { stats: usage };
-  });
+    },
+    { scopeKey: `${repoId}:${prNumber}`, detachOnDisconnect: true },
+  );
 });
 
 // ---------- 逐文件代码导读（SSE，并发 2） ----------
@@ -200,7 +205,10 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/explain', async (c) => {
   if (!parsed.success) throw validationError('参数不正确', parsed.error.issues);
   const { filePaths, providerId, force } = parsed.data;
 
-  return runSseTask(c, 'explain', async ({ signal, emit, taskId }) => {
+  return runSseTask(
+    c,
+    'explain',
+    async ({ signal, emit, taskId }) => {
     const settings = getSettings();
     const loaded = loadPr(repoId, prNumber);
     const providerConfig = resolveProvider(providerId, settings.defaultExplainProviderId);
@@ -307,7 +315,9 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/explain', async (c) => {
         message: `${failures.length} 个文件导读失败：${failures.join('；').slice(0, 300)}`,
       });
     }
-  });
+    },
+    { scopeKey: `${repoId}:${prNumber}`, detachOnDisconnect: true },
+  );
 });
 
 function markStatusRunning(prId: string, headSha: string, file: DiffFile): void {
@@ -367,7 +377,10 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
   if (!parsed.success) throw validationError('参数不正确', parsed.error.issues);
   const { filePaths, providerId, clearPreviousAi } = parsed.data;
 
-  return runSseTask(c, 'review', async ({ signal, emit, taskId }) => {
+  return runSseTask(
+    c,
+    'review',
+    async ({ signal, emit, taskId }) => {
     const settings = getSettings();
     const loaded = loadPr(repoId, prNumber);
     const providerConfig = resolveProvider(providerId, settings.defaultReviewProviderId);
@@ -453,10 +466,23 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
       }
     }
     return { stats: usage };
-  });
+    },
+    { scopeKey: `${repoId}:${prNumber}`, detachOnDisconnect: true },
+  );
 });
 
-// ---------- 任务取消 ----------
+// ---------- 查询 PR 进行中任务 / 断线重连流 / 任务取消 ----------
+
+aiRoutes.get('/api/prs/:repoId/:prNumber/tasks', (c) => {
+  const repoId = c.req.param('repoId');
+  const prNumber = Number(c.req.param('prNumber'));
+  return c.json(taskRegistry.listByScope(`${repoId}:${prNumber}`));
+});
+
+aiRoutes.get('/api/tasks/:taskId/stream', (c) => {
+  const taskId = c.req.param('taskId');
+  return attachSseToTask(c, taskId);
+});
 
 aiRoutes.post('/api/tasks/:taskId/cancel', (c) => {
   const taskId = c.req.param('taskId');

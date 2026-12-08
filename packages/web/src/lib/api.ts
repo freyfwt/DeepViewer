@@ -72,6 +72,60 @@ export function cancelTask(task: { taskId?: string; abortController: AbortContro
 }
 
 /**
+ * GET-SSE 流客户端（用于页面刷新后自动重连后台仍在运行的任务）。
+ */
+export async function consumeSseGet(
+  url: string,
+  handlers: {
+    onEvent: (event: SseEvent) => void;
+    onError?: (err: Error) => void;
+  },
+  signal?: AbortSignal,
+): Promise<void> {
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: 'GET',
+      headers: { Accept: 'text/event-stream' },
+      signal,
+    });
+  } catch (err) {
+    if ((err as Error).name === 'AbortError') return;
+    handlers.onError?.(err as Error);
+    return;
+  }
+  if (!res.ok || !res.body) return;
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const blocks = buffer.split('\n\n');
+      buffer = blocks.pop() ?? '';
+      for (const block of blocks) {
+        const dataLines = block
+          .split('\n')
+          .filter((line) => line.startsWith('data:'))
+          .map((line) => line.slice(5).trim());
+        if (dataLines.length === 0) continue;
+        try {
+          handlers.onEvent(JSON.parse(dataLines.join('\n')) as SseEvent);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  } catch (err) {
+    if ((err as Error).name === 'AbortError') return;
+    handlers.onError?.(err as Error);
+  }
+}
+
+/**
  * POST-SSE 流客户端：
  * 浏览器原生 EventSource 仅支持 GET，本项目流接口均为 POST，
  * 必须使用 fetch + response.body.getReader() + TextDecoder 解析。

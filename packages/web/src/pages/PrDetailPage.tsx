@@ -22,7 +22,7 @@ import type {
   RemotePrComment,
   CommentSeverity,
 } from '@deepviewer/shared';
-import { api, apiDelete, apiPost, cancelTask, consumeSsePost } from '../lib/api.js';
+import { api, apiDelete, apiPost, cancelTask, consumeSseGet, consumeSsePost } from '../lib/api.js';
 import { qk } from '../lib/query-keys.js';
 import {
   useWorkbenchStore,
@@ -261,8 +261,87 @@ export function PrDetailPage() {
     }));
   };
 
+  // 页面刷新或切回时，自动探测并重连该 PR 仍在后台运行的任务（sync / explain / review）
+  useEffect(() => {
+    if (!repoId || !Number.isInteger(prNumber)) return;
+    let unmounted = false;
+    const controllers: AbortController[] = [];
+
+    void api<
+      Array<{
+        taskId: string;
+        kind: string;
+        message: string;
+        current: number;
+        total: number;
+        lastToolCall?: string;
+      }>
+    >(`/api/prs/${repoId}/${prNumber}/tasks`)
+      .then((activeTasks) => {
+        if (unmounted) return;
+        for (const t of activeTasks) {
+          if (t.kind !== 'sync' && t.kind !== 'explain' && t.kind !== 'review') continue;
+          const kind = t.kind;
+          if (useWorkbenchStore.getState().runningTasks[kind]?.taskId === t.taskId) continue;
+
+          const controller = new AbortController();
+          controllers.push(controller);
+          setRunningTask(kind, {
+            taskId: t.taskId,
+            message: t.message,
+            current: t.current,
+            total: t.total,
+            lastToolCall: t.lastToolCall,
+            abortController: controller,
+          });
+
+          void consumeSseGet(
+            `/api/tasks/${encodeURIComponent(t.taskId)}/stream`,
+            {
+              onEvent: (event) => {
+                if (unmounted) return;
+                applyTaskEvent(kind, event, { setRunningTask, updateRunningTask }, controller);
+                if (event.type === 'file_explanation') {
+                  updateDiffCache((old) => {
+                    const rest = old.explanations.filter(
+                      (e) => e.filePath !== event.explanation.filePath,
+                    );
+                    return { ...old, explanations: [...rest, event.explanation] };
+                  });
+                } else if (event.type === 'review_comment') {
+                  updateDiffCache((old) => {
+                    if (old.comments.some((c) => c.id === event.comment.id)) return old;
+                    return { ...old, comments: [...old.comments, event.comment] };
+                  });
+                } else if (event.type === 'error') {
+                  setPageError(event.message);
+                }
+              },
+            },
+            controller.signal,
+          ).finally(() => {
+            if (unmounted) return;
+            if (useWorkbenchStore.getState().runningTasks[kind]?.taskId === t.taskId) {
+              setRunningTask(kind, null);
+            }
+            void queryClient.invalidateQueries({ queryKey: qk.prDiff(repoId, prNumber) });
+            void queryClient.invalidateQueries({ queryKey: qk.prOverview(repoId, prNumber) });
+          });
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      unmounted = true;
+      // 仅断开本页面监听流，不取消后端后台任务
+      for (const c of controllers) c.abort();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [repoId, prNumber]);
+
   const runningExplain = useWorkbenchStore((s) => s.runningTasks['explain']);
   const runningReview = useWorkbenchStore((s) => s.runningTasks['review']);
+  const runningSync = useWorkbenchStore((s) => s.runningTasks['sync']);
 
   const discussedComment = diff?.comments.find((c) => c.id === activeDiscussionCommentId) ?? null;
 
@@ -286,14 +365,17 @@ export function PrDetailPage() {
   return (
     <div className="relative flex h-full flex-col overflow-hidden">
       {/* 顶部 Sticky PR 级导航栏 56px */}
-      <div className="flex h-14 shrink-0 items-center gap-3 border-b border-[#1e2536] bg-[#10141d] px-4">
+      <div className="flex h-14 shrink-0 items-center gap-2 border-b border-[#1e2536] bg-[#10141d] px-4">
         <button
           onClick={() => navigate(`/repos/${repoId}/pr/${prNumber}`)}
-          className="flex items-center gap-1 rounded-md px-2 py-1 text-[13px] text-slate-400 hover:bg-[#1b2334] hover:text-slate-200"
+          className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-[13px] text-slate-400 hover:bg-[#1b2334] hover:text-slate-200"
         >
           <ArrowLeft className="h-4 w-4" /> 概览
         </button>
-        <span className="mono max-w-[280px] truncate text-[13px] text-slate-300">
+        <span
+          title={`#${prNumber} ${meta.title}`}
+          className="mono min-w-0 flex-1 truncate text-[13px] text-slate-300"
+        >
           #{prNumber} {meta.title}
         </span>
         {meta.localStatus.hasNewCommits && (
@@ -317,13 +399,13 @@ export function PrDetailPage() {
               void queryClient.invalidateQueries({ queryKey: qk.prDiff(repoId ?? '', prNumber) });
               void queryClient.invalidateQueries({ queryKey: qk.prOverview(repoId ?? '', prNumber) });
             }}
-            className="rounded bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-400 hover:bg-amber-500/25"
+            className="shrink-0 whitespace-nowrap rounded bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-400 hover:bg-amber-500/25"
           >
             有新提交 · 同步
           </button>
         )}
         {meta.worktreeReady && (
-          <span className="mono rounded bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-500">
+          <span className="mono hidden shrink-0 whitespace-nowrap rounded bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-500 xl:inline">
             {diff.headSha.slice(0, 8)}
           </span>
         )}
@@ -331,26 +413,26 @@ export function PrDetailPage() {
         {/* 文件目录开关 */}
         <button
           onClick={() => setFileDrawerOpen(!fileDrawerOpen)}
-          className="flex items-center gap-1 rounded-md border border-[#2a3247] px-2.5 py-1 text-[13px] text-slate-300 hover:border-[#3d4a6b]"
+          className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[#2a3247] px-2.5 py-1 text-[13px] text-slate-300 hover:border-[#3d4a6b]"
         >
           <ListTree className="h-3.5 w-3.5" />
           {orderedFiles.length} 文件
         </button>
 
         {/* 视图过滤 */}
-        <div className="flex rounded-md border border-[#2a3247] p-0.5 text-xs">
+        <div className="flex shrink-0 whitespace-nowrap rounded-md border border-[#2a3247] p-0.5 text-xs">
           {(
             [
               ['all', '全部'],
               ['explanations', '仅导读'],
               ['reviews', '仅检视'],
-              ['selected', `仅已勾选(${selectedComments.length})`],
+              ['selected', `已勾选(${selectedComments.length})`],
             ] as Array<[typeof viewFilter, string]>
           ).map(([value, label]) => (
             <button
               key={value}
               onClick={() => setViewFilter(value)}
-              className={cn('rounded px-2 py-1', viewFilter === value ? 'bg-[#263145] text-white' : 'text-slate-400')}
+              className={cn('whitespace-nowrap rounded px-2 py-1', viewFilter === value ? 'bg-[#263145] text-white' : 'text-slate-400')}
             >
               {label}
             </button>
@@ -359,7 +441,7 @@ export function PrDetailPage() {
         <select
           value={severityFilter}
           onChange={(e) => setSeverityFilter(e.target.value as CommentSeverity | 'all')}
-          className="rounded-md border border-[#2a3247] bg-[#0f1420] px-2 py-1 text-xs text-slate-300"
+          className="shrink-0 rounded-md border border-[#2a3247] bg-[#0f1420] px-2 py-1 text-xs text-slate-300"
         >
           <option value="all">全部级别</option>
           {Object.entries(SEVERITY_META).map(([key, meta2]) => (
@@ -370,7 +452,7 @@ export function PrDetailPage() {
         </select>
 
         {/* Diff 模式 */}
-        <div className="flex rounded-md border border-[#2a3247] p-0.5 text-xs">
+        <div className="flex shrink-0 whitespace-nowrap rounded-md border border-[#2a3247] p-0.5 text-xs">
           {(['unified', 'split'] as const).map((mode) => (
             <button
               key={mode}
@@ -382,11 +464,12 @@ export function PrDetailPage() {
           ))}
         </div>
 
-        {/* 两个独立 AI 按钮 */}
-        <div className="ml-auto flex items-center gap-2">
+        {/* 两个独立 AI 按钮（固定紧凑宽度，绝不撑爆导航栏） */}
+        <div className="flex shrink-0 items-center gap-2">
           <AiTaskButton
             icon={<BookOpen className="h-3.5 w-3.5" />}
             label="AI 代码导读"
+            runningLabel="导读中"
             running={runningExplain}
             onStart={() => void runExplain({})}
             onForce={() => void runExplain({ force: true })}
@@ -395,6 +478,7 @@ export function PrDetailPage() {
           <AiTaskButton
             icon={<SearchCode className="h-3.5 w-3.5" />}
             label="AI 代码检视"
+            runningLabel="检视中"
             running={runningReview}
             onStart={() => void runReview({})}
             onForce={() => void runReview({ clearPreviousAi: true })}
@@ -402,6 +486,33 @@ export function PrDetailPage() {
           />
         </div>
       </div>
+
+      {/* 运行中 AI 任务进度与跨文件工具调用轨迹条（独立占行，宽敞展示，不挤压导航栏） */}
+      {(runningSync || runningExplain || runningReview) && (
+        <div className="shrink-0 space-y-1 border-b border-[#1e2536] bg-[#121928] px-4 py-2 text-xs">
+          {runningSync && (
+            <RunningTaskBanner
+              label="同步仓库"
+              running={runningSync}
+              onCancel={() => cancelTask(runningSync)}
+            />
+          )}
+          {runningExplain && (
+            <RunningTaskBanner
+              label="AI 代码导读"
+              running={runningExplain}
+              onCancel={() => cancelTask(runningExplain)}
+            />
+          )}
+          {runningReview && (
+            <RunningTaskBanner
+              label="AI 代码检视"
+              running={runningReview}
+              onCancel={() => cancelTask(runningReview)}
+            />
+          )}
+        </div>
+      )}
 
       {pageError && (
         <div className="flex items-center justify-between bg-red-500/10 px-4 py-1.5 text-xs text-red-400">
@@ -606,11 +717,45 @@ export function PrDetailPage() {
   );
 }
 
-// ---------- AI 任务按钮（进度胶囊 + 取消 + 强制全量下拉） ----------
+// ---------- AI 任务按钮（运行中保持紧凑固定宽度，进度在下方专用条展示） ----------
+
+function RunningTaskBanner({
+  label,
+  running,
+  onCancel,
+}: {
+  label: string;
+  running: { message: string; current: number; total: number; lastToolCall?: string };
+  onCancel: () => void;
+}) {
+  return (
+    <div className="flex items-center gap-2.5">
+      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#8db2ff]" />
+      <span className="shrink-0 rounded bg-[#1f2b45] px-1.5 py-0.5 text-[11px] font-medium text-[#8db2ff]">
+        {label}
+      </span>
+      <span className="min-w-0 truncate text-slate-300">
+        {running.total > 0 ? `${running.message} (${running.current}/${running.total})` : running.message}
+      </span>
+      {running.lastToolCall && (
+        <span className="mono min-w-0 max-w-[45%] truncate text-[11px] text-slate-500">
+          🔍 {running.lastToolCall}
+        </span>
+      )}
+      <button
+        onClick={onCancel}
+        className="ml-auto flex shrink-0 items-center gap-1 rounded px-2 py-0.5 text-[11px] text-red-400 hover:bg-red-500/15 hover:text-red-300"
+      >
+        <X className="h-3 w-3" /> 取消
+      </button>
+    </div>
+  );
+}
 
 function AiTaskButton({
   icon,
   label,
+  runningLabel,
   running,
   onStart,
   onForce,
@@ -618,6 +763,7 @@ function AiTaskButton({
 }: {
   icon: ReactNode;
   label: string;
+  runningLabel: string;
   running: { message: string; current: number; total: number; lastToolCall?: string; abortController: AbortController } | undefined;
   onStart: () => void;
   onForce: () => void;
@@ -626,27 +772,25 @@ function AiTaskButton({
   const [menuOpen, setMenuOpen] = useState(false);
   if (running) {
     return (
-      <div className="flex items-center gap-1.5 rounded-full bg-[#1a2338] px-3 py-1.5 text-xs text-slate-300">
-        <Loader2 className="h-3.5 w-3.5 animate-spin text-[#8db2ff]" />
-        <span className="max-w-[220px] truncate">
-          {running.total > 0 ? `${running.message} (${running.current}/${running.total})` : running.message}
+      <button
+        onClick={onCancel}
+        title="点击取消任务"
+        className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[#3b62d9]/60 bg-[#1a2338] px-3 py-1.5 text-[13px] text-[#93c5fd] hover:border-red-500/60 hover:text-red-300"
+      >
+        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+        <span>
+          {runningLabel}
+          {running.total > 0 ? ` ${running.current}/${running.total}` : ''}
         </span>
-        {running.lastToolCall && (
-          <span className="mono hidden max-w-[180px] truncate text-[11px] text-slate-500 xl:inline">
-            🔍 {running.lastToolCall}
-          </span>
-        )}
-        <button onClick={onCancel} title="取消任务" className="text-red-400 hover:text-red-300">
-          <X className="h-3.5 w-3.5" />
-        </button>
-      </div>
+        <X className="h-3.5 w-3.5" />
+      </button>
     );
   }
   return (
-    <div className="relative flex">
+    <div className="relative flex shrink-0">
       <button
         onClick={onStart}
-        className="flex items-center gap-1.5 rounded-md border border-[#2a3247] bg-[#141926] px-3 py-1.5 text-[13px] text-slate-200 hover:border-[#3b62d9] hover:text-white"
+        className="flex items-center gap-1.5 whitespace-nowrap rounded-l-md border border-[#2a3247] bg-[#141926] px-3 py-1.5 text-[13px] text-slate-200 hover:border-[#3b62d9] hover:text-white"
       >
         {icon} {label}
       </button>

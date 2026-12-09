@@ -1,7 +1,7 @@
 import { AppError } from '../../errors.js';
 import type { LlmClient, LlmMessage, LlmRequestOptions, LlmStepResult, LlmToolCall } from '../types.js';
 import { parseMaxTokensCeiling } from './openai.client.js';
-import { fetchLlmWithRetry } from './http.js';
+import { fetchLlmWithRetry, iterateSseLines } from './http.js';
 
 interface ResponsesOutputItem {
   type?: string;
@@ -203,73 +203,67 @@ export function createOpenAiResponsesClient(): LlmClient {
       const toolAcc = new Map<string, { id: string; name: string; args: string }>();
       let usage: { inputTokens: number; outputTokens: number } | undefined;
       let completedBody: ResponsesApiResponse | null = null;
-      const reader = res.body!.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
 
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() ?? '';
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed.startsWith('data:')) continue;
-          const payload = trimmed.slice(5).trim();
-          if (!payload || payload === '[DONE]') continue;
-          let parsed: Record<string, unknown>;
-          try {
-            parsed = JSON.parse(payload) as Record<string, unknown>;
-          } catch {
-            continue;
+      for await (const line of iterateSseLines(res.body, { signal: opts.signal })) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('data:')) continue;
+        const payload = trimmed.slice(5).trim();
+        if (!payload || payload === '[DONE]') continue;
+        let parsed: Record<string, unknown>;
+        try {
+          parsed = JSON.parse(payload) as Record<string, unknown>;
+        } catch {
+          continue;
+        }
+        const type = String(parsed['type'] ?? '');
+        if (type === 'response.output_text.delta' && typeof parsed['delta'] === 'string') {
+          content += parsed['delta'];
+          opts.onDelta?.(parsed['delta']);
+          opts.onActivity?.(content.length, 'content');
+        } else if (type === 'response.reasoning_summary_text.delta' || type === 'response.reasoning_text.delta') {
+          opts.onActivity?.(content.length, 'reasoning');
+        } else if (type === 'response.output_item.added') {
+          const item = parsed['item'] as ResponsesOutputItem | undefined;
+          if (item?.type === 'function_call') {
+            const key = item.id || item.call_id || String(parsed['output_index'] ?? toolAcc.size);
+            toolAcc.set(key, {
+              id: item.call_id || item.id || `call_${toolAcc.size}`,
+              name: item.name ?? '',
+              args: item.arguments ?? '',
+            });
           }
-          const type = String(parsed['type'] ?? '');
-          if (type === 'response.output_text.delta' && typeof parsed['delta'] === 'string') {
-            content += parsed['delta'];
-            opts.onDelta?.(parsed['delta']);
-          } else if (type === 'response.output_item.added') {
-            const item = parsed['item'] as ResponsesOutputItem | undefined;
-            if (item?.type === 'function_call') {
-              const key = item.id || item.call_id || String(parsed['output_index'] ?? toolAcc.size);
-              toolAcc.set(key, {
-                id: item.call_id || item.id || `call_${toolAcc.size}`,
-                name: item.name ?? '',
-                args: item.arguments ?? '',
-              });
-            }
-          } else if (type === 'response.function_call_arguments.delta' && typeof parsed['delta'] === 'string') {
-            const key = String(parsed['item_id'] ?? parsed['output_index'] ?? '');
-            const acc = toolAcc.get(key);
-            if (acc) acc.args += parsed['delta'];
-          } else if (type === 'response.function_call_arguments.done' && typeof parsed['arguments'] === 'string') {
-            const key = String(parsed['item_id'] ?? parsed['output_index'] ?? '');
-            const acc = toolAcc.get(key);
-            if (acc) acc.args = parsed['arguments'];
-          } else if (type === 'response.output_item.done') {
-            const item = parsed['item'] as ResponsesOutputItem | undefined;
-            if (item?.type === 'function_call') {
-              const key = item.id || item.call_id || String(parsed['output_index'] ?? '');
-              toolAcc.set(key, {
-                id: item.call_id || item.id || `call_${toolAcc.size}`,
-                name: item.name ?? '',
-                args: item.arguments || '{}',
-              });
-            }
-          } else if (type === 'response.completed' && parsed['response']) {
-            completedBody = parsed['response'] as ResponsesApiResponse;
-            if (completedBody.usage) {
-              usage = {
-                inputTokens: completedBody.usage.input_tokens ?? 0,
-                outputTokens: completedBody.usage.output_tokens ?? 0,
-              };
-            }
-          } else if (type === 'response.failed' || type === 'error') {
-            const errObj = (parsed['error'] ?? (parsed['response'] as { error?: { message?: string } } | undefined)?.error) as
-              | { message?: string }
-              | undefined;
-            throw new AppError(502, 'LLM_API_ERROR', `LLM Responses 流错误：${errObj?.message ?? payload.slice(0, 400)}`);
+        } else if (type === 'response.function_call_arguments.delta' && typeof parsed['delta'] === 'string') {
+          const key = String(parsed['item_id'] ?? parsed['output_index'] ?? '');
+          const acc = toolAcc.get(key);
+          if (acc) acc.args += parsed['delta'];
+          opts.onActivity?.(content.length, 'content');
+        } else if (type === 'response.function_call_arguments.done' && typeof parsed['arguments'] === 'string') {
+          const key = String(parsed['item_id'] ?? parsed['output_index'] ?? '');
+          const acc = toolAcc.get(key);
+          if (acc) acc.args = parsed['arguments'];
+        } else if (type === 'response.output_item.done') {
+          const item = parsed['item'] as ResponsesOutputItem | undefined;
+          if (item?.type === 'function_call') {
+            const key = item.id || item.call_id || String(parsed['output_index'] ?? '');
+            toolAcc.set(key, {
+              id: item.call_id || item.id || `call_${toolAcc.size}`,
+              name: item.name ?? '',
+              args: item.arguments || '{}',
+            });
           }
+        } else if (type === 'response.completed' && parsed['response']) {
+          completedBody = parsed['response'] as ResponsesApiResponse;
+          if (completedBody.usage) {
+            usage = {
+              inputTokens: completedBody.usage.input_tokens ?? 0,
+              outputTokens: completedBody.usage.output_tokens ?? 0,
+            };
+          }
+        } else if (type === 'response.failed' || type === 'error') {
+          const errObj = (parsed['error'] ?? (parsed['response'] as { error?: { message?: string } } | undefined)?.error) as
+            | { message?: string }
+            | undefined;
+          throw new AppError(502, 'LLM_API_ERROR', `LLM Responses 流错误：${errObj?.message ?? payload.slice(0, 400)}`);
         }
       }
 

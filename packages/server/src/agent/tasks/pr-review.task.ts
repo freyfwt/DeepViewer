@@ -126,7 +126,7 @@ export async function runPrReviewTask(
 
   const batches = batchTargetFiles(targetFiles);
   const totalBatches = batches.length;
-  const maxSteps = Math.min(providerConfig.maxToolSteps, 8);
+  const maxSteps = Math.min(providerConfig.maxToolSteps, 10);
   let completedBatches = 0;
 
   await emit({
@@ -170,11 +170,12 @@ ${remoteCommentText}`;
           userPrompt: user,
           tools: scopedTools,
           maxSteps,
+          taskLabel: totalBatches > 1 ? `批次 ${batchIndex + 1}/${totalBatches}` : batch[0]!.path.split('/').pop(),
           executeTool: (name, argsJson, sig) => executor.execute(name, argsJson, sig),
           schema: PrReviewOutputSchema,
           signal,
           onEvent: async (event) => {
-            if (event.type === 'tool_call') await emit(event);
+            if (event.type === 'tool_call' || event.type === 'progress') await emit(event);
           },
         });
 

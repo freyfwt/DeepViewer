@@ -3,6 +3,7 @@ import { AppError } from '../errors.js';
 import { createAnthropicClient } from './llm-clients/anthropic.client.js';
 import { createOpenAiClient } from './llm-clients/openai.client.js';
 import { createOpenAiResponsesClient } from './llm-clients/openai-responses.client.js';
+import { LlmStreamTimeoutError } from './llm-clients/http.js';
 import { llmFormatError, parseWithSchema } from './json-repair.js';
 import type {
   AgentInternalEvent,
@@ -159,20 +160,52 @@ export async function runStructuredAgentLoop<T>(
         message: `${labelPrefix}第 ${step + 1} 轮推理中${step > 0 ? `（已耗时 ${formatElapsed(startedAt)}）` : '…'}`,
       });
     }
-    // 全程使用 stream: true 保持长连接活跃，避免推理模型长耗时被代理/网关/undici 空闲断连（fetch failed）
-    const stepResult = await client.complete({
-      baseUrl: provider.baseUrl,
-      apiKey: provider.apiKey,
-      model: provider.model,
-      messages: stepMessages,
-      tools: stepTools,
-      jsonMode: allowJsonMode && stepTools.length === 0,
-      stream: true,
-      temperature: provider.temperature,
-      maxTokens: provider.maxTokens,
-      extraHeaders: provider.extraHeaders,
-      signal,
-    });
+    // 全程使用 stream: true 保持长连接活跃；若遇到静默断连/流空闲超时自动重连重试 1 次
+    let lastHeartbeatAt = 0;
+    const invokeStep = () =>
+      client.complete({
+        baseUrl: provider.baseUrl,
+        apiKey: provider.apiKey,
+        model: provider.model,
+        messages: stepMessages,
+        tools: stepTools,
+        jsonMode: allowJsonMode && stepTools.length === 0,
+        stream: true,
+        temperature: provider.temperature,
+        maxTokens: provider.maxTokens,
+        extraHeaders: provider.extraHeaders,
+        signal,
+        onActivity: (chars, channel) => {
+          const now = Date.now();
+          if (now - lastHeartbeatAt < 2_500) return;
+          lastHeartbeatAt = now;
+          const size = chars >= 1000 ? `${(chars / 1000).toFixed(1)}K` : `${chars}`;
+          const verb = channel === 'reasoning' ? '思考中' : '生成中';
+          void emit(onEvent, {
+            type: 'progress',
+            stage: 'llm',
+            message: `${labelPrefix}第 ${step + 1} 轮${verb} · 已接收 ${size} 字符（${formatElapsed(startedAt)}）`,
+          });
+        },
+      });
+
+    let stepResult;
+    try {
+      stepResult = await invokeStep();
+    } catch (err) {
+      if (err instanceof LlmStreamTimeoutError && !signal.aborted) {
+        console.warn(`[DeepViewer] Stream interrupted on step ${step + 1}, retrying once: ${err.message}`);
+        await emit(onEvent, {
+          type: 'progress',
+          stage: 'llm',
+          message: `${labelPrefix}第 ${step + 1} 轮连接空闲中断，正在自动重连重试…`,
+        });
+        lastHeartbeatAt = 0;
+        stepResult = await invokeStep();
+      } else {
+        throw err;
+      }
+    }
     inputTokens += stepResult.usage?.inputTokens ?? 0;
     outputTokens += stepResult.usage?.outputTokens ?? 0;
 

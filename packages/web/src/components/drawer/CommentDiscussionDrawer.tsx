@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { X, Sparkles, RefreshCw, ChevronDown } from 'lucide-react';
+import { X, Sparkles, RefreshCw, ChevronDown, Check } from 'lucide-react';
 import type { CommentThreadMsg, ReviewComment } from '@deepviewer/shared';
-import { api, apiPatch, apiPost, consumeSsePost } from '../../lib/api.js';
+import { api, apiPatch, consumeSsePost } from '../../lib/api.js';
 import { qk } from '../../lib/query-keys.js';
 import { Markdown, cn } from '../ui/base.js';
 
@@ -34,6 +34,7 @@ export function CommentDiscussionDrawer({
   const [streamTool, setStreamTool] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [applyingRevision, setApplyingRevision] = useState(false);
+  const [appliedMsgId, setAppliedMsgId] = useState<string | null>(null);
   const streamEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -79,11 +80,17 @@ export function CommentDiscussionDrawer({
     },
   });
 
-  const applyRevision = async (revision: { title: string; body: string }) => {
+  const applyRevision = async (msgId: string, revision: { title: string; body: string }) => {
     setApplyingRevision(true);
+    setError(null);
     try {
       const updated = await apiPatch<ReviewComment>(`/api/comments/${comment.id}`, revision);
       onCommentUpdated(updated);
+      setAppliedMsgId(msgId);
+      await queryClient.invalidateQueries({ queryKey: qk.prDiff(repoId, prNumber) });
+      void queryClient.invalidateQueries({ queryKey: qk.prOverview(repoId, prNumber) });
+    } catch (err) {
+      setError((err as Error).message || '更新检视意见失败');
     } finally {
       setApplyingRevision(false);
     }
@@ -124,7 +131,22 @@ export function CommentDiscussionDrawer({
           </p>
         )}
         {threads.map((msg) => (
-          <ThreadBubble key={msg.id} msg={msg} onApplyRevision={applyRevision} applyingRevision={applyingRevision} />
+          <ThreadBubble
+            key={msg.id}
+            msg={msg}
+            currentComment={comment}
+            isApplied={
+              appliedMsgId === msg.id ||
+              Boolean(
+                msg.suggestedRevision &&
+                  comment.title === msg.suggestedRevision.title &&
+                  comment.body === msg.suggestedRevision.body,
+              )
+            }
+            onApplyRevision={(rev) => applyRevision(msg.id, rev)}
+            applyingRevision={applyingRevision}
+            onCloseDrawer={onClose}
+          />
         ))}
         {streaming && (
           <div className="rounded-lg bg-[#141a28] p-3">
@@ -176,20 +198,27 @@ export function CommentDiscussionDrawer({
 
 function ThreadBubble({
   msg,
+  currentComment,
+  isApplied,
   onApplyRevision,
   applyingRevision,
+  onCloseDrawer,
 }: {
   msg: CommentThreadMsg;
+  currentComment: ReviewComment;
+  isApplied: boolean;
   onApplyRevision: (revision: { title: string; body: string }) => Promise<void>;
   applyingRevision: boolean;
+  onCloseDrawer: () => void;
 }) {
+  void currentComment;
   const [showTraces, setShowTraces] = useState(false);
   const isUser = msg.role === 'user';
   return (
     <div className={cn('flex', isUser ? 'justify-end' : 'justify-start')}>
       <div
         className={cn(
-          'max-w-[92%] rounded-lg px-3 py-2.5',
+          'max-w-[94%] rounded-lg px-3 py-2.5',
           isUser ? 'bg-[#1f2b45] text-slate-200' : 'bg-[#141a28]',
         )}
       >
@@ -211,15 +240,47 @@ function ThreadBubble({
             ))}
           </div>
         )}
-        <div className="md-body whitespace-pre-wrap text-[13px]">{msg.content}</div>
+        {isUser ? (
+          <div className="whitespace-pre-wrap text-[13px]">{msg.content}</div>
+        ) : (
+          <Markdown className="text-slate-300">{msg.content}</Markdown>
+        )}
         {!isUser && msg.suggestedRevision && (
-          <button
-            onClick={() => void onApplyRevision(msg.suggestedRevision!)}
-            disabled={applyingRevision}
-            className="mt-2 w-full rounded-md bg-[#1f2b45] px-3 py-1.5 text-xs text-[#8db2ff] hover:bg-[#26345a] disabled:opacity-50"
-          >
-            {applyingRevision ? '更新中...' : '一键更新到检视意见'}
-          </button>
+          <div className="mt-2.5 rounded-md border border-[#2d3b5c] bg-[#0f1524] p-3">
+            <p className="mb-1 text-[11px] font-medium text-[#8db2ff]">建议修订后的检视意见</p>
+            <p className="text-[13px] font-medium text-slate-100">{msg.suggestedRevision.title}</p>
+            <Markdown className="mt-1.5 text-slate-300">{msg.suggestedRevision.body}</Markdown>
+            <div className="mt-2.5 flex items-center gap-2">
+              <button
+                onClick={() => void onApplyRevision(msg.suggestedRevision!)}
+                disabled={applyingRevision || isApplied}
+                className={cn(
+                  'flex flex-1 items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs transition-colors disabled:opacity-70',
+                  isApplied
+                    ? 'bg-emerald-500/15 text-emerald-400'
+                    : 'bg-[#1f2b45] text-[#8db2ff] hover:bg-[#26345a]',
+                )}
+              >
+                {isApplied ? (
+                  <>
+                    <Check className="h-3.5 w-3.5" /> 已更新到检视意见
+                  </>
+                ) : applyingRevision ? (
+                  '更新中...'
+                ) : (
+                  '一键更新到检视意见'
+                )}
+              </button>
+              {isApplied && (
+                <button
+                  onClick={onCloseDrawer}
+                  className="shrink-0 rounded-md border border-[#2a3247] px-2.5 py-1.5 text-xs text-slate-300 hover:bg-[#1b2334] hover:text-white"
+                >
+                  关闭查看
+                </button>
+              )}
+            </div>
+          </div>
         )}
       </div>
     </div>

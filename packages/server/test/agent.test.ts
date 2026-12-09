@@ -770,4 +770,58 @@ describe('harness optimizations (parallel tools, dedup, context preloader, fallb
       globalThis.fetch = origFetch;
     }
   });
+
+  it('aborts hung SSE stream after idleTimeoutMs and retries once in structured loop', async () => {
+    const { iterateSseLines, LlmStreamTimeoutError } = await import(
+      '../src/agent/llm-clients/http.js'
+    );
+    // 构造一个永不结束也永不再发字节的挂起流（模拟代理/TUN 静默 CLOSED）
+    const hungStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: {"hello":1}\n'));
+      },
+    });
+    const received: string[] = [];
+    await expect(async () => {
+      for await (const line of iterateSseLines(hungStream, {
+        idleTimeoutMs: 60,
+        totalTimeoutMs: 500,
+      })) {
+        received.push(line);
+      }
+    }).rejects.toBeInstanceOf(LlmStreamTimeoutError);
+    expect(received).toEqual(['data: {"hello":1}']);
+
+    // 结构化循环遇到 LlmStreamTimeoutError 时应自动重连重试 1 次并成功
+    let calls = 0;
+    const progressMsgs: string[] = [];
+    const client = {
+      async complete(opts: { onActivity?: (chars: number, channel: 'content' | 'reasoning') => void }) {
+        calls += 1;
+        if (calls === 1) {
+          throw new LlmStreamTimeoutError('模型流式连接超过 45s 无新数据');
+        }
+        opts.onActivity?.(1200, 'reasoning');
+        return { content: '{"ok":true}', toolCalls: [] };
+      },
+    };
+    const res = await runStructuredAgentLoop({
+      client,
+      provider: providerConfig,
+      systemPrompt: 'sys',
+      userPrompt: 'u',
+      tools: [],
+      taskLabel: 'demo.py',
+      executeTool: async () => '',
+      schema: z.object({ ok: z.boolean() }),
+      signal,
+      onEvent: (ev) => {
+        if (ev.type === 'progress') progressMsgs.push(ev.message);
+      },
+    });
+    expect(res.data).toEqual({ ok: true });
+    expect(calls).toBe(2);
+    expect(progressMsgs.some((m) => m.includes('自动重连重试'))).toBe(true);
+    expect(progressMsgs.some((m) => m.includes('1.2K'))).toBe(true);
+  });
 });

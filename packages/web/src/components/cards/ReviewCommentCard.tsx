@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Checkbox } from './Checkbox.js';
 import type { ReviewComment } from '@deepviewer/shared';
 import { Markdown, SEVERITY_META, cn } from '../ui/base.js';
@@ -26,6 +26,12 @@ export function ReviewCommentCard({
   const [editTitle, setEditTitle] = useState(comment.title);
   const [editBody, setEditBody] = useState(comment.body);
   const [saving, setSaving] = useState(false);
+
+  // 外部（如 AI 讨论抽屉一键更新）修改意见时，同步刷新卡片内编辑态缓存
+  useEffect(() => {
+    setEditTitle(comment.title);
+    setEditBody(comment.body);
+  }, [comment.title, comment.body, comment.updatedAt]);
 
   const severity = SEVERITY_META[comment.severity];
   const checkboxDisabled = comment.isOutdated || comment.publishedReviewId !== null;

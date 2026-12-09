@@ -1,6 +1,6 @@
 import { AppError } from '../../errors.js';
 import type { LlmClient, LlmMessage, LlmRequestOptions, LlmStepResult, LlmToolCall } from '../types.js';
-import { fetchLlmWithRetry } from './http.js';
+import { fetchLlmWithRetry, iterateSseLines } from './http.js';
 
 interface OpenAiToolCall {
   id?: string;
@@ -165,7 +165,7 @@ export function createOpenAiClient(): LlmClient {
         );
       }
 
-      // 流式模式：解析 SSE 分片，拼接 content / reasoning_content / tool_calls（兼容不返回 text/event-stream 的网关）
+      // 流式模式：带空闲/总耗时看门狗解析 SSE 分片，拼接 content / reasoning_content / tool_calls
       const contentType = res.headers.get('content-type') ?? '';
       const isJsonBody = contentType.includes('application/json');
       if (streaming && res.body && !isJsonBody) {
@@ -174,52 +174,47 @@ export function createOpenAiClient(): LlmClient {
         let finishReason: string | undefined;
         const toolAcc = new Map<number, { id: string; name: string; args: string }>();
         let usage: { inputTokens: number; outputTokens: number } | undefined;
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const chunks = buffer.split('\n');
-          buffer = chunks.pop() ?? '';
-          for (const line of chunks) {
-            const trimmed = line.trim();
-            if (!trimmed.startsWith('data:')) continue;
-            const payload = trimmed.slice(5).trim();
-            if (payload === '[DONE]') continue;
-            try {
-              const parsed = JSON.parse(payload) as {
-                choices?: Array<{
-                  finish_reason?: string | null;
-                  delta?: {
-                    content?: string | null;
-                    reasoning_content?: string | null;
-                    tool_calls?: OpenAiToolCall[];
-                  };
-                }>;
-                usage?: { prompt_tokens?: number; completion_tokens?: number };
-              };
-              const choice = parsed.choices?.[0];
-              if (choice?.finish_reason) finishReason = choice.finish_reason;
-              const delta = choice?.delta;
-              if (delta?.content) {
-                content += delta.content;
-                opts.onDelta?.(delta.content);
-              }
-              if (delta?.reasoning_content) {
-                reasoningContent += delta.reasoning_content;
-              }
-              if (delta?.tool_calls) mergeStreamedToolCalls(toolAcc, delta.tool_calls);
-              if (parsed.usage) {
-                usage = {
-                  inputTokens: parsed.usage.prompt_tokens ?? 0,
-                  outputTokens: parsed.usage.completion_tokens ?? 0,
+        for await (const line of iterateSseLines(res.body, { signal: opts.signal })) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('data:')) continue;
+          const payload = trimmed.slice(5).trim();
+          if (payload === '[DONE]') continue;
+          try {
+            const parsed = JSON.parse(payload) as {
+              choices?: Array<{
+                finish_reason?: string | null;
+                delta?: {
+                  content?: string | null;
+                  reasoning_content?: string | null;
+                  tool_calls?: OpenAiToolCall[];
                 };
-              }
-            } catch {
-              // 忽略无法解析的心跳/分片行
+              }>;
+              usage?: { prompt_tokens?: number; completion_tokens?: number };
+            };
+            const choice = parsed.choices?.[0];
+            if (choice?.finish_reason) finishReason = choice.finish_reason;
+            const delta = choice?.delta;
+            if (delta?.content) {
+              content += delta.content;
+              opts.onDelta?.(delta.content);
+              opts.onActivity?.(content.length + reasoningContent.length, 'content');
             }
+            if (delta?.reasoning_content) {
+              reasoningContent += delta.reasoning_content;
+              opts.onActivity?.(content.length + reasoningContent.length, 'reasoning');
+            }
+            if (delta?.tool_calls) {
+              mergeStreamedToolCalls(toolAcc, delta.tool_calls);
+              opts.onActivity?.(content.length + reasoningContent.length, 'content');
+            }
+            if (parsed.usage) {
+              usage = {
+                inputTokens: parsed.usage.prompt_tokens ?? 0,
+                outputTokens: parsed.usage.completion_tokens ?? 0,
+              };
+            }
+          } catch {
+            // 忽略无法解析的心跳/分片行
           }
         }
         const toolCalls: LlmToolCall[] = [...toolAcc.entries()]

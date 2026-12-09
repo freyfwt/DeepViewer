@@ -103,6 +103,8 @@ export interface LlmRequestOptions {
   jsonMode?: boolean;
   stream?: boolean;
   onDelta?: (delta: string) => void;
+  /** 流式收到新分片时的活性回调（用于 UI 展示实时思考/输出字节心跳） */
+  onActivity?: (charsReceived: number, channel: 'content' | 'reasoning') => void;
   onUsage?: (usage: { inputTokens: number; outputTokens: number }) => void;
 }
 

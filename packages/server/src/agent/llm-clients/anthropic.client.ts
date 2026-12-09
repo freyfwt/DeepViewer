@@ -1,7 +1,7 @@
 import { AppError } from '../../errors.js';
 import type { LlmClient, LlmMessage, LlmRequestOptions, LlmStepResult, LlmToolCall } from '../types.js';
 import { parseMaxTokensCeiling } from './openai.client.js';
-import { fetchLlmWithRetry } from './http.js';
+import { fetchLlmWithRetry, iterateSseLines } from './http.js';
 
 interface AnthropicContentBlock {
   type: string;
@@ -226,57 +226,51 @@ export function createAnthropicClient(): LlmClient {
         const toolAcc = new Map<number, { id: string; name: string; args: string }>();
         let usage: { inputTokens: number; outputTokens: number } | undefined;
         let blockIndex = -1;
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const chunks = buffer.split('\n');
-          buffer = chunks.pop() ?? '';
-          for (const line of chunks) {
-            const trimmed = line.trim();
-            if (!trimmed.startsWith('data:')) continue;
-            try {
-              const parsed = JSON.parse(trimmed.slice(5).trim()) as {
-                type?: string;
-                delta?: { type?: string; text?: string };
-                content_block?: AnthropicContentBlock;
-                index?: number;
-                message?: { usage?: { input_tokens?: number; output_tokens?: number } };
-                usage?: { input_tokens?: number; output_tokens?: number };
-              };
-              if (parsed.type === 'content_block_start' && parsed.content_block?.type === 'tool_use') {
-                blockIndex += 1;
-                toolAcc.set(blockIndex, {
-                  id: parsed.content_block.id ?? '',
-                  name: parsed.content_block.name ?? '',
-                  args: '',
-                });
-              } else if (parsed.type === 'content_block_delta') {
-                if (parsed.delta?.type === 'text_delta' && parsed.delta.text) {
-                  content += parsed.delta.text;
-                  opts.onDelta?.(parsed.delta.text);
-                } else if (parsed.delta?.type === 'input_json_delta') {
-                  const partial = (parsed.delta as unknown as { partial_json?: string }).partial_json ?? '';
-                  const acc = toolAcc.get(blockIndex);
-                  if (acc) acc.args += partial;
-                }
-              } else if (parsed.type === 'message_start' && parsed.message?.usage) {
-                usage = {
-                  inputTokens: parsed.message.usage.input_tokens ?? 0,
-                  outputTokens: parsed.message.usage.output_tokens ?? 0,
-                };
-              } else if (parsed.type === 'message_delta' && parsed.usage) {
-                usage = {
-                  ...(usage ?? { inputTokens: 0, outputTokens: 0 }),
-                  outputTokens: parsed.usage.output_tokens ?? usage?.outputTokens ?? 0,
-                };
+        for await (const line of iterateSseLines(res.body, { signal: opts.signal })) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('data:')) continue;
+          try {
+            const parsed = JSON.parse(trimmed.slice(5).trim()) as {
+              type?: string;
+              delta?: { type?: string; text?: string; thinking?: string };
+              content_block?: AnthropicContentBlock;
+              index?: number;
+              message?: { usage?: { input_tokens?: number; output_tokens?: number } };
+              usage?: { input_tokens?: number; output_tokens?: number };
+            };
+            if (parsed.type === 'content_block_start' && parsed.content_block?.type === 'tool_use') {
+              blockIndex += 1;
+              toolAcc.set(blockIndex, {
+                id: parsed.content_block.id ?? '',
+                name: parsed.content_block.name ?? '',
+                args: '',
+              });
+            } else if (parsed.type === 'content_block_delta') {
+              if (parsed.delta?.type === 'text_delta' && parsed.delta.text) {
+                content += parsed.delta.text;
+                opts.onDelta?.(parsed.delta.text);
+                opts.onActivity?.(content.length, 'content');
+              } else if (parsed.delta?.type === 'thinking_delta') {
+                opts.onActivity?.(content.length, 'reasoning');
+              } else if (parsed.delta?.type === 'input_json_delta') {
+                const partial = (parsed.delta as unknown as { partial_json?: string }).partial_json ?? '';
+                const acc = toolAcc.get(blockIndex);
+                if (acc) acc.args += partial;
+                opts.onActivity?.(content.length, 'content');
               }
-            } catch {
-              // 忽略无法解析的行
+            } else if (parsed.type === 'message_start' && parsed.message?.usage) {
+              usage = {
+                inputTokens: parsed.message.usage.input_tokens ?? 0,
+                outputTokens: parsed.message.usage.output_tokens ?? 0,
+              };
+            } else if (parsed.type === 'message_delta' && parsed.usage) {
+              usage = {
+                ...(usage ?? { inputTokens: 0, outputTokens: 0 }),
+                outputTokens: parsed.usage.output_tokens ?? usage?.outputTokens ?? 0,
+              };
             }
+          } catch {
+            // 忽略无法解析的行
           }
         }
         const toolCalls: LlmToolCall[] = [...toolAcc.values()].map((v) => ({

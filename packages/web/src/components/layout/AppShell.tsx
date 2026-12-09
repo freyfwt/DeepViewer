@@ -12,7 +12,7 @@ import {
   Power,
   History,
 } from 'lucide-react';
-import type { AnalyzedPrItem, WatchedRepo, AppSettings } from '@deepviewer/shared';
+import type { AgentProviderConfig, AnalyzedPrItem, WatchedRepo, AppSettings } from '@deepviewer/shared';
 import { api, apiDelete, apiPost } from '../../lib/api.js';
 import { qk } from '../../lib/query-keys.js';
 import { useWorkbenchStore } from '../../stores/workbench.store.js';
@@ -35,6 +35,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const settingsQuery = useQuery({
     queryKey: qk.settings,
     queryFn: () => api<AppSettings>('/api/settings'),
+  });
+  const authQuery = useQuery({
+    queryKey: qk.authStatus,
+    queryFn: () => api<{ authenticated: boolean; username?: string }>('/api/github/auth-status'),
+  });
+  const providersQuery = useQuery({
+    queryKey: qk.providers,
+    queryFn: () => api<AgentProviderConfig[]>('/api/providers'),
   });
   const analyzedQuery = useQuery({
     queryKey: qk.analyzedPrs(),
@@ -65,11 +73,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   });
 
   const settings = settingsQuery.data;
-  const needsSetup =
-    settings &&
-    (!settings.cacheDir ||
-      settings.githubAuthMode === 'none' ||
-      (settings.githubAuthMode === 'pat' && !settings.hasGithubPat));
+  const missingSetupItems: string[] = [];
+  if (settings && !settings.cacheDir) missingSetupItems.push('托管缓存目录');
+  if (authQuery.data && !authQuery.data.authenticated) missingSetupItems.push('GitHub 认证');
+  if (providersQuery.data && providersQuery.data.length === 0) missingSetupItems.push('AI 模型');
+  const needsSetup = missingSetupItems.length > 0;
 
   const shutdownServer = async () => {
     if (!window.confirm('确定退出 DeepViewer 本地后台服务吗？')) return;
@@ -173,7 +181,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           >
             <Settings className="h-4 w-4" />
             设置
-            {needsSetup && <AlertCircle className="ml-auto h-4 w-4 text-orange-400" />}
+            {needsSetup && (
+              <span title={`待配置：${missingSetupItems.join('、')}`} className="ml-auto flex items-center">
+                <AlertCircle className="h-4 w-4 text-orange-400" />
+              </span>
+            )}
           </NavLink>
           <button
             onClick={() => void shutdownServer()}

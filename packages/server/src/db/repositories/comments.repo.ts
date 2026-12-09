@@ -385,11 +385,20 @@ export function ensureDraft(prId: string, headSha: string): ReviewDraftRow {
     .get() as ReviewDraftRow;
 }
 
-export function saveDraftSummary(prId: string, headSha: string, summaryBody: string): void {
+export function saveDraftSummary(
+  prId: string,
+  headSha: string,
+  summaryBody: string,
+  eventType?: string | null,
+): void {
   const draft = ensureDraft(prId, headSha);
   getDb()
     .update(reviewDrafts)
-    .set({ summaryBody, updatedAt: new Date().toISOString() })
+    .set({
+      summaryBody,
+      ...(eventType !== undefined ? { eventType } : {}),
+      updatedAt: new Date().toISOString(),
+    })
     .where(eq(reviewDrafts.id, draft.id))
     .run();
 }

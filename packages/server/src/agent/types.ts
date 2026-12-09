@@ -42,7 +42,17 @@ export type AgentTaskInput =
       history: CommentThreadMsg[];
       userMessage: string;
     }
-  | { kind: 'review_summary'; ctx: PrContext; selectedComments: ReviewComment[]; customPrompt: string };
+  | {
+      kind: 'review_summary';
+      ctx: PrContext;
+      selectedComments: ReviewComment[];
+      customPrompt: string;
+      eventType?: 'COMMENT' | 'APPROVE' | 'REQUEST_CHANGES' | 'PENDING_DRAFT';
+      /** 传入时进入「与 AI 讨论/调整总评」模式 */
+      instruction?: string;
+      currentSummary?: string;
+      history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+    };
 
 /** Agent 引擎内部事件（由 routes 映射为 SSE SseEvent） */
 export type AgentInternalEvent =

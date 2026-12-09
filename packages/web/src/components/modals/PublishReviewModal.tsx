@@ -24,6 +24,7 @@ export function PublishReviewModal({
   prNumber,
   comments,
   draftSummary,
+  draftEventType,
   onClose,
   onPublished,
 }: {
@@ -31,6 +32,7 @@ export function PublishReviewModal({
   prNumber: number;
   comments: ReviewComment[];
   draftSummary: string;
+  draftEventType?: EventType;
   onClose: () => void;
   onPublished: () => void;
 }) {
@@ -39,7 +41,7 @@ export function PublishReviewModal({
     [comments],
   );
   const [chosenIds, setChosenIds] = useState<Set<string>>(new Set(selectable.map((c) => c.id)));
-  const [event, setEvent] = useState<EventType>('COMMENT');
+  const [event, setEvent] = useState<EventType>(draftEventType ?? 'COMMENT');
   const [summaryBody, setSummaryBody] = useState(draftSummary);
   const [publishedUrl, setPublishedUrl] = useState<string | null>(null);
 

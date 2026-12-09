@@ -90,6 +90,7 @@ prsRoutes.get('/api/prs/:repoId/:prNumber', async (c) => {
     summaries: listSummaries(freshRow.id),
     remoteComments,
     draftSummary: draft?.summaryBody ?? '',
+    draftEventType: draft?.eventType ?? null,
   });
 });
 

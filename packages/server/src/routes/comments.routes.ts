@@ -200,9 +200,17 @@ commentsRoutes.post('/api/comments/:id/discuss', async (c) => {
 
 // ---------- 总结所有意见（SSE） ----------
 
+const reviewEventSchema = z.enum(['COMMENT', 'APPROVE', 'REQUEST_CHANGES', 'PENDING_DRAFT']);
+
 const summarizeBodySchema = z.object({
   commentIds: z.array(z.string()).optional(),
   providerId: z.string().optional(),
+  eventType: reviewEventSchema.optional(),
+  instruction: z.string().optional(),
+  currentSummary: z.string().optional(),
+  history: z
+    .array(z.object({ role: z.enum(['user', 'assistant']), content: z.string() }))
+    .optional(),
 });
 
 commentsRoutes.post('/api/prs/:repoId/:prNumber/summarize-review', async (c) => {
@@ -231,44 +239,98 @@ commentsRoutes.post('/api/prs/:repoId/:prNumber/summarize-review', async (c) => 
       const idSet = new Set(parsed.data.commentIds);
       selected = all.filter((cm) => idSet.has(cm.id));
     }
-    if (selected.length === 0) {
-      throw new AppError(400, 'VALIDATION_ERROR', '当前没有已勾选的检视意见，请先勾选意见或指定 commentIds');
+    const isDiscuss = Boolean(parsed.data.instruction?.trim());
+    if (!isDiscuss && selected.length === 0 && parsed.data.eventType !== 'APPROVE') {
+      throw new AppError(
+        400,
+        'VALIDATION_ERROR',
+        '当前没有已勾选的检视意见（若要无意见直接批准，可先将结论切换为 Approve 再生成总结）',
+      );
     }
 
     const ctx = await buildPrCtx(repo, prRow);
     const agent = getAgentProvider(providerConfig.kind);
     const events = agent.runTask(
       providerConfig,
-      { kind: 'review_summary', ctx, selectedComments: selected, customPrompt: settings.prompts.reviewSummaryPrompt },
+      {
+        kind: 'review_summary',
+        ctx,
+        selectedComments: selected,
+        customPrompt: settings.prompts.reviewSummaryPrompt,
+        eventType: parsed.data.eventType,
+        instruction: parsed.data.instruction,
+        currentSummary: parsed.data.currentSummary,
+        history: parsed.data.history,
+      },
       signal,
     );
     let summaryBody = '';
+    let replyContent: string | undefined;
+    let recommendedEvent = parsed.data.eventType;
+    let suggestedRevision: {
+      summaryBody: string;
+      eventType?: 'COMMENT' | 'APPROVE' | 'REQUEST_CHANGES' | 'PENDING_DRAFT';
+    } | null = null;
+
     for await (const event of events) {
       if (event.type === 'text_delta') {
         summaryBody += event.delta;
         await emit({ type: 'text_delta', taskId, delta: event.delta });
       } else if (event.type === 'result') {
-        const payload = event.payload as { content: string };
-        summaryBody = payload.content || summaryBody;
+        const payload = event.payload as {
+          mode?: 'generate' | 'discuss';
+          content?: string;
+          replyContent?: string;
+          recommendedEvent?: 'COMMENT' | 'APPROVE' | 'REQUEST_CHANGES' | 'PENDING_DRAFT';
+          suggestedRevision?: {
+            summaryBody: string;
+            eventType?: 'COMMENT' | 'APPROVE' | 'REQUEST_CHANGES' | 'PENDING_DRAFT';
+          } | null;
+        };
+        if (payload.recommendedEvent) recommendedEvent = payload.recommendedEvent;
+        if (payload.mode === 'discuss') {
+          replyContent = payload.replyContent ?? summaryBody;
+          suggestedRevision = payload.suggestedRevision ?? null;
+        } else {
+          summaryBody = payload.content || summaryBody;
+        }
       }
     }
-    saveDraftSummary(prRow.id, prRow.headSha, summaryBody);
-    await emit({ type: 'review_summary', taskId, summaryBody });
+
+    if (isDiscuss) {
+      await emit({
+        type: 'review_summary',
+        taskId,
+        summaryBody: parsed.data.currentSummary ?? '',
+        recommendedEvent,
+        replyContent: replyContent ?? summaryBody,
+        suggestedRevision,
+      });
+    } else {
+      saveDraftSummary(prRow.id, prRow.headSha, summaryBody, recommendedEvent);
+      await emit({ type: 'review_summary', taskId, summaryBody, recommendedEvent });
+    }
   });
 });
 
-// ---------- 手动编辑顶层总结 ----------
+// ---------- 手动编辑顶层总结与评审结论 ----------
+
+const draftSummaryBodySchema = z.object({
+  summaryBody: z.string(),
+  eventType: reviewEventSchema.optional(),
+});
 
 commentsRoutes.put('/api/prs/:repoId/:prNumber/draft-summary', async (c) => {
   const repo = loadRepo(c.req.param('repoId'));
   const prNumber = Number(c.req.param('prNumber'));
   const prRow = requirePrByNumber(repo.id, prNumber);
-  const body = (await c.req.json().catch(() => null)) as { summaryBody?: string } | null;
-  if (typeof body?.summaryBody !== 'string') {
-    throw validationError('summaryBody 必须为字符串');
+  const body = await c.req.json().catch(() => null);
+  const parsed = draftSummaryBodySchema.safeParse(body);
+  if (!parsed.success) {
+    throw validationError('summaryBody 必须为字符串', parsed.error.issues);
   }
-  saveDraftSummary(prRow.id, prRow.headSha, body.summaryBody);
-  return c.json({ summaryBody: body.summaryBody });
+  saveDraftSummary(prRow.id, prRow.headSha, parsed.data.summaryBody, parsed.data.eventType);
+  return c.json({ summaryBody: parsed.data.summaryBody, eventType: parsed.data.eventType ?? null });
 });
 
 // ---------- 发布 Review ----------

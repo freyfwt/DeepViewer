@@ -13,6 +13,16 @@ export type SseEvent =
   | { type: 'review_comment'; taskId: string; comment: ReviewComment }
   | { type: 'pr_summary'; taskId: string; summary: PrSummary }
   | { type: 'discussion_message'; taskId: string; message: CommentThreadMsg }
-  | { type: 'review_summary'; taskId: string; summaryBody: string }
+  | {
+      type: 'review_summary';
+      taskId: string;
+      summaryBody: string;
+      recommendedEvent?: 'COMMENT' | 'APPROVE' | 'REQUEST_CHANGES' | 'PENDING_DRAFT';
+      replyContent?: string;
+      suggestedRevision?: {
+        summaryBody: string;
+        eventType?: 'COMMENT' | 'APPROVE' | 'REQUEST_CHANGES' | 'PENDING_DRAFT';
+      } | null;
+    }
   | { type: 'done'; taskId: string; stats?: { inputTokens?: number; outputTokens?: number } }
   | { type: 'error'; taskId: string; code: string; message: string };

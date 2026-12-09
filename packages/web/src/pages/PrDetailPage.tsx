@@ -51,6 +51,7 @@ interface OverviewResponse {
   meta: PrDetailMeta;
   remoteComments: RemotePrComment[];
   draftSummary: string;
+  draftEventType?: 'COMMENT' | 'APPROVE' | 'REQUEST_CHANGES' | 'PENDING_DRAFT' | null;
 }
 
 interface TaskOutcome {
@@ -96,6 +97,9 @@ export function PrDetailPage() {
   const [ignoredExpanded, setIgnoredExpanded] = useState(false);
   const [collapsedFiles, setCollapsedFiles] = useState<Set<string>>(new Set());
   const [draftSummary, setDraftSummary] = useState<string | null>(null);
+  const [draftEventType, setDraftEventType] = useState<
+    'COMMENT' | 'APPROVE' | 'REQUEST_CHANGES' | 'PENDING_DRAFT' | null
+  >(null);
   const [pageError, setPageError] = useState<string | null>(null);
 
   const diffQuery = useQuery({
@@ -166,6 +170,12 @@ export function PrDetailPage() {
   const selectedComments = diff?.comments.filter(
     (c) => c.selectedForPublish && !c.isOutdated && !c.publishedReviewId,
   ) ?? [];
+  const inferredEventType: 'COMMENT' | 'APPROVE' | 'REQUEST_CHANGES' | 'PENDING_DRAFT' =
+    selectedComments.some((c) => c.severity === 'blocker' || c.severity === 'bug')
+      ? 'REQUEST_CHANGES'
+      : 'COMMENT';
+  const currentDraftEventType =
+    draftEventType ?? overviewQuery.data?.draftEventType ?? inferredEventType;
 
   // ---------- AI 任务（导读 / 检视，彼此独立可取消） ----------
 
@@ -784,8 +794,17 @@ export function PrDetailPage() {
           prNumber={prNumber}
           selectedCount={selectedComments.length}
           draftSummary={currentDraftSummary}
+          draftEventType={currentDraftEventType}
           onClose={() => setSummaryModalOpen(false)}
-          onSummaryChanged={(body) => setDraftSummary(body)}
+          onSummaryChanged={(body, ev) => {
+            setDraftSummary(body);
+            setDraftEventType(ev);
+            void queryClient.invalidateQueries({ queryKey: qk.prOverview(repoId ?? '', prNumber) });
+          }}
+          onProceedToPublish={() => {
+            setSummaryModalOpen(false);
+            setPublishModalOpen(true);
+          }}
         />
       )}
       {publishModalOpen && (
@@ -794,6 +813,7 @@ export function PrDetailPage() {
           prNumber={prNumber}
           comments={diff.comments}
           draftSummary={currentDraftSummary}
+          draftEventType={currentDraftEventType}
           onClose={() => setPublishModalOpen(false)}
           onPublished={() => {
             void queryClient.invalidateQueries({ queryKey: qk.prDiff(repoId ?? '', prNumber) });

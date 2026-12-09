@@ -824,4 +824,19 @@ describe('harness optimizations (parallel tools, dedup, context preloader, fallb
     expect(progressMsgs.some((m) => m.includes('自动重连重试'))).toBe(true);
     expect(progressMsgs.some((m) => m.includes('1.2K'))).toBe(true);
   });
+
+  it('infers review verdict from severities and parses summary suggested_revision blocks', async () => {
+    const mod = await import('../src/agent/tasks/review-summary.task.js');
+    expect(mod.inferRecommendedReviewEvent([])).toBe('APPROVE');
+    expect(mod.inferRecommendedReviewEvent([{ severity: 'question' } as never])).toBe('COMMENT');
+    expect(mod.inferRecommendedReviewEvent([{ severity: 'bug' } as never])).toBe('REQUEST_CHANGES');
+
+    const raw =
+      '建议改为 Comment。\n\n<suggested_revision>\n{"eventType":"COMMENT","summaryBody":"Looks good overall, one question left."}\n</suggested_revision>';
+    expect(mod.parseSummarySuggestedRevision(raw)).toEqual({
+      eventType: 'COMMENT',
+      summaryBody: 'Looks good overall, one question left.',
+    });
+    expect(mod.stripSummarySuggestedRevision(raw)).toBe('建议改为 Comment。');
+  });
 });

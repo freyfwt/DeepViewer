@@ -22,7 +22,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const location = useLocation();
   const queryClient = useQueryClient();
   const sidebarCollapsed = useWorkbenchStore((s) => s.sidebarCollapsed);
+  const sidebarWidth = useWorkbenchStore((s) => s.sidebarWidth);
+  const setSidebarWidth = useWorkbenchStore((s) => s.setSidebarWidth);
   const toggleSidebar = useWorkbenchStore((s) => s.toggleSidebar);
+  const [sidebarResizing, setSidebarResizing] = useState(false);
   const [addRepoOpen, setAddRepoOpen] = useState(false);
   const [repoInput, setRepoInput] = useState('');
   const [addError, setAddError] = useState<string | null>(null);
@@ -93,13 +96,39 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const activeRepoId = repoIdFromPath(location.pathname);
 
+  const startSidebarResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = sidebarWidth;
+    setSidebarResizing(true);
+    const prevUserSelect = document.body.style.userSelect;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'col-resize';
+
+    const onMove = (ev: MouseEvent) => {
+      const maxWidth = Math.min(480, Math.max(240, window.innerWidth - 420));
+      setSidebarWidth(Math.max(180, Math.min(maxWidth, startWidth + (ev.clientX - startX))));
+    };
+    const onUp = () => {
+      setSidebarResizing(false);
+      document.body.style.userSelect = prevUserSelect;
+      document.body.style.cursor = prevCursor;
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
   return (
     <div className="flex h-full w-full overflow-hidden bg-[#0d1017]">
-      {/* 左侧边栏 240px */}
+      {/* 左侧边栏（默认 240px，支持拖动调整宽度 180~480px） */}
       <aside
-        className={`flex h-full shrink-0 flex-col border-r border-[#1e2536] bg-[#10141d] transition-all ${
-          sidebarCollapsed ? 'w-0 overflow-hidden border-none' : 'w-[240px]'
-        }`}
+        style={sidebarCollapsed ? undefined : { width: sidebarWidth }}
+        className={`relative flex h-full shrink-0 flex-col border-r border-[#1e2536] bg-[#10141d] ${
+          sidebarResizing ? '' : 'transition-[width]'
+        } ${sidebarCollapsed ? 'w-0 overflow-hidden border-none' : ''}`}
       >
         <div className="flex items-center gap-2 px-4 py-3.5">
           <BookOpen className="h-5 w-5 text-[#6ea8fe]" />
@@ -144,7 +173,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   : 'text-slate-400 hover:bg-[#161c2a] hover:text-slate-200'
               }`}
             >
-              <NavLink to={`/repos/${repo.id}`} className="flex min-w-0 flex-1 items-center gap-1.5">
+              <NavLink
+                to={`/repos/${repo.id}`}
+                title={`${repo.owner}/${repo.repo}`}
+                className="flex min-w-0 flex-1 items-center gap-1.5"
+              >
                 {repo.isPrivate && <Lock className="h-3 w-3 shrink-0 text-amber-400/80" />}
                 <span className="truncate">
                   {repo.owner}/{repo.repo}
@@ -195,6 +228,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             退出后台服务
           </button>
         </div>
+        {!sidebarCollapsed && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            title="拖动调整侧栏宽度（双击恢复默认）"
+            onMouseDown={startSidebarResize}
+            onDoubleClick={() => setSidebarWidth(240)}
+            className={`absolute bottom-0 right-0 top-0 w-1.5 cursor-col-resize transition-colors ${
+              sidebarResizing ? 'bg-[#3b62d9]' : 'hover:bg-[#3b62d9]/60'
+            }`}
+          />
+        )}
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">

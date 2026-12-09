@@ -1028,8 +1028,41 @@ function FileDrawer({
   initialFile: string | null;
 }) {
   void initialFile;
+  const width = useWorkbenchStore((s) => s.fileDrawerWidth);
+  const setWidth = useWorkbenchStore((s) => s.setFileDrawerWidth);
+  const [resizing, setResizing] = useState(false);
+
+  const startResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = width;
+    setResizing(true);
+    const prevUserSelect = document.body.style.userSelect;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'col-resize';
+
+    const onMove = (ev: MouseEvent) => {
+      const maxWidth = Math.min(760, Math.max(360, window.innerWidth - 260));
+      const next = Math.max(260, Math.min(maxWidth, startWidth + (ev.clientX - startX)));
+      setWidth(next);
+    };
+    const onUp = () => {
+      setResizing(false);
+      document.body.style.userSelect = prevUserSelect;
+      document.body.style.cursor = prevCursor;
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
   return (
-    <div className="absolute bottom-0 left-0 top-14 z-30 flex w-80 flex-col border-r border-[#2a3247] bg-[#10141d] shadow-xl">
+    <div
+      style={{ width }}
+      className="absolute bottom-0 left-0 top-14 z-30 flex flex-col border-r border-[#2a3247] bg-[#10141d] shadow-xl"
+    >
       <div className="flex items-center justify-between border-b border-[#2a3247] px-4 py-2.5">
         <div className="flex rounded-md border border-[#2a3247] p-0.5 text-xs">
           <button
@@ -1062,6 +1095,7 @@ function FileDrawer({
           return (
             <button
               key={file.path}
+              title={file.path}
               onClick={() => onSelectFile(file.path)}
               className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left hover:bg-[#1a2132]"
             >
@@ -1117,6 +1151,18 @@ function FileDrawer({
           );
         })}
       </div>
+      {/* 右边缘拖动条（支持拖动调整宽度，双击恢复默认 340px） */}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        title="拖动调整文件列表宽度（双击恢复默认）"
+        onMouseDown={startResize}
+        onDoubleClick={() => setWidth(340)}
+        className={cn(
+          'absolute bottom-0 right-0 top-0 w-1.5 cursor-col-resize transition-colors',
+          resizing ? 'bg-[#3b62d9]' : 'hover:bg-[#3b62d9]/60',
+        )}
+      />
     </div>
   );
 }

@@ -32,7 +32,9 @@ interface WorkbenchState {
   severityFilter: CommentSeverity | 'all';
   fileOrderMode: 'reading_order' | 'file_tree';
   fileDrawerOpen: boolean;
+  fileDrawerWidth: number;
   sidebarCollapsed: boolean;
+  sidebarWidth: number;
   activeAnchor: ActiveAnchor | null;
   draftLineSelection: DraftLineSelection | null;
   activeDiscussionCommentId: string | null;
@@ -43,6 +45,8 @@ interface WorkbenchState {
   setSeverityFilter: (severity: CommentSeverity | 'all') => void;
   setFileOrderMode: (mode: 'reading_order' | 'file_tree') => void;
   setFileDrawerOpen: (open: boolean) => void;
+  setFileDrawerWidth: (width: number) => void;
+  setSidebarWidth: (width: number) => void;
   toggleSidebar: () => void;
   setActiveAnchor: (anchor: ActiveAnchor | null) => void;
   setDraftLineSelection: (selection: DraftLineSelection | null) => void;
@@ -54,13 +58,27 @@ interface WorkbenchState {
   ) => void;
 }
 
+const FILE_DRAWER_WIDTH_KEY = 'deepviewer:fileDrawerWidth';
+const SIDEBAR_WIDTH_KEY = 'deepviewer:sidebarWidth';
+function loadStoredWidth(key: string, fallback: number, min: number, max: number): number {
+  try {
+    const raw = Number(localStorage.getItem(key));
+    if (Number.isFinite(raw) && raw >= min && raw <= max) return raw;
+  } catch {
+    // ignore
+  }
+  return fallback;
+}
+
 export const useWorkbenchStore = create<WorkbenchState>((set) => ({
   diffLayout: 'unified',
   viewFilter: 'all',
   severityFilter: 'all',
   fileOrderMode: 'reading_order',
   fileDrawerOpen: false,
+  fileDrawerWidth: loadStoredWidth(FILE_DRAWER_WIDTH_KEY, 340, 260, 760),
   sidebarCollapsed: false,
+  sidebarWidth: loadStoredWidth(SIDEBAR_WIDTH_KEY, 240, 180, 480),
   activeAnchor: null,
   draftLineSelection: null,
   activeDiscussionCommentId: null,
@@ -71,6 +89,24 @@ export const useWorkbenchStore = create<WorkbenchState>((set) => ({
   setSeverityFilter: (severityFilter) => set({ severityFilter }),
   setFileOrderMode: (fileOrderMode) => set({ fileOrderMode }),
   setFileDrawerOpen: (fileDrawerOpen) => set({ fileDrawerOpen }),
+  setFileDrawerWidth: (width) => {
+    const clamped = Math.max(260, Math.min(760, Math.round(width)));
+    try {
+      localStorage.setItem(FILE_DRAWER_WIDTH_KEY, String(clamped));
+    } catch {
+      // ignore
+    }
+    set({ fileDrawerWidth: clamped });
+  },
+  setSidebarWidth: (width) => {
+    const clamped = Math.max(180, Math.min(480, Math.round(width)));
+    try {
+      localStorage.setItem(SIDEBAR_WIDTH_KEY, String(clamped));
+    } catch {
+      // ignore
+    }
+    set({ sidebarWidth: clamped });
+  },
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
   setActiveAnchor: (activeAnchor) => set({ activeAnchor }),
   setDraftLineSelection: (draftLineSelection) => set({ draftLineSelection }),

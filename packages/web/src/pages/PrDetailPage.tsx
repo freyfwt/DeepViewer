@@ -1033,13 +1033,17 @@ function FileDrawer({
       <div className="flex items-center justify-between border-b border-[#2a3247] px-4 py-2.5">
         <div className="flex rounded-md border border-[#2a3247] p-0.5 text-xs">
           <button
-            onClick={() => !readingOrderMode || onToggleMode()}
+            onClick={() => {
+              if (!readingOrderMode) onToggleMode();
+            }}
             className={cn('rounded px-2 py-0.5', readingOrderMode ? 'bg-[#263145] text-white' : 'text-slate-400')}
           >
             建议阅读顺序
           </button>
           <button
-            onClick={() => readingOrderMode && onToggleMode()}
+            onClick={() => {
+              if (readingOrderMode) onToggleMode();
+            }}
             className={cn('rounded px-2 py-0.5', !readingOrderMode ? 'bg-[#263145] text-white' : 'text-slate-400')}
           >
             文件树

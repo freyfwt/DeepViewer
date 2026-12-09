@@ -167,6 +167,28 @@ export function PrDetailPage() {
 
   const ignoredFiles = diff?.files.filter((f) => f.isIgnored) ?? [];
 
+  const isFiltered = viewFilter !== 'all' || severityFilter !== 'all';
+  const visibleFiles = useMemo(() => {
+    if (!diff || !isFiltered) return orderedFiles;
+    const matchSeverity = (c: ReviewComment) =>
+      severityFilter === 'all' || c.severity === severityFilter;
+    return orderedFiles.filter((file) => {
+      const fileExps = diff.explanations.filter(
+        (e) => e.filePath === file.path && e.status === 'completed' && e.blocks.length > 0,
+      );
+      const fileComments = diff.comments.filter((c) => c.filePath === file.path);
+      if (viewFilter === 'explanations') return fileExps.length > 0;
+      if (viewFilter === 'reviews') return fileComments.some(matchSeverity);
+      if (viewFilter === 'selected') {
+        return fileComments.some(
+          (c) => c.selectedForPublish && !c.isOutdated && !c.publishedReviewId && matchSeverity(c),
+        );
+      }
+      // viewFilter === 'all' 但选了 severityFilter
+      return fileComments.some(matchSeverity);
+    });
+  }, [diff, isFiltered, orderedFiles, viewFilter, severityFilter]);
+
   const selectedComments = diff?.comments.filter(
     (c) => c.selectedForPublish && !c.isOutdated && !c.publishedReviewId,
   ) ?? [];
@@ -477,7 +499,7 @@ export function PrDetailPage() {
           className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[#2a3247] px-2.5 py-1 text-[13px] text-slate-300 hover:border-[#3d4a6b]"
         >
           <ListTree className="h-3.5 w-3.5" />
-          {orderedFiles.length} 文件
+          {isFiltered ? `${visibleFiles.length}/${orderedFiles.length} 文件` : `${orderedFiles.length} 文件`}
         </button>
 
         {/* 视图过滤 */}
@@ -656,8 +678,31 @@ export function PrDetailPage() {
 
       {/* 主内容区：双栏画布（滚动容器不设 padding-top，避免 WKWebView 下 sticky 文件头顶部漏缝） */}
       <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-8">
+        {visibleFiles.length === 0 && isFiltered && (
+          <div className="flex flex-col items-center justify-center gap-3 py-20 text-center">
+            <p className="text-sm text-slate-400">
+              当前筛选条件下没有匹配的文件
+              {viewFilter === 'explanations'
+                ? '（尚无已生成导读的文件）'
+                : viewFilter === 'reviews'
+                  ? '（尚无符合级别的检视意见）'
+                  : viewFilter === 'selected'
+                    ? '（尚无已勾选待发布的意见）'
+                    : ''}
+            </p>
+            <button
+              onClick={() => {
+                setViewFilter('all');
+                setSeverityFilter('all');
+              }}
+              className="rounded-md border border-[#2a3247] bg-[#141926] px-3 py-1.5 text-xs text-slate-200 hover:border-[#3b62d9]"
+            >
+              重置筛选，显示全部 {orderedFiles.length} 个文件
+            </button>
+          </div>
+        )}
         <div className="space-y-8">
-          {orderedFiles.map((file) => (
+          {visibleFiles.map((file) => (
             <FileSection
               key={file.path}
               file={file}

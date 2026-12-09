@@ -84,6 +84,7 @@ reposRoutes.get('/api/repos/:id/prs', async (c) => {
     const status = row ? statuses.get(row.id)! : {
       hasSummary: false,
       hasExplanation: false,
+      hasReview: false,
       pendingCommentCount: 0,
       selectedCommentCount: 0,
       cachedHeadSha: null,

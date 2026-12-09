@@ -3,7 +3,7 @@ import { and, eq, inArray } from 'drizzle-orm';
 import type { AnalyzedPrItem, PrDetailMeta, PrLocalStatus, PrSummary, SummaryLang } from '@deepviewer/shared';
 import { PrSummarySchema, ReadingOrderItemSchema } from '@deepviewer/shared';
 import { getDb } from '../client.js';
-import { watchedRepos, pullRequests, prSummaries, fileExplanations, reviewComments } from '../schema.js';
+import { watchedRepos, pullRequests, prSummaries, fileExplanations, fileReviews, reviewComments } from '../schema.js';
 import { notFoundError } from '../../errors.js';
 
 export interface PullRequestRow {
@@ -172,6 +172,16 @@ export function computeLocalStatuses(prRows: PullRequestRow[]): Map<string, PrLo
     .from(fileExplanations)
     .where(inArray(fileExplanations.prId, prIds))
     .all();
+  const reviewRows = getDb()
+    .select({
+      prId: fileReviews.prId,
+      headSha: fileReviews.headSha,
+      status: fileReviews.status,
+      updatedAt: fileReviews.updatedAt,
+    })
+    .from(fileReviews)
+    .where(inArray(fileReviews.prId, prIds))
+    .all();
   const commentRows = getDb()
     .select({
       prId: reviewComments.prId,
@@ -188,6 +198,7 @@ export function computeLocalStatuses(prRows: PullRequestRow[]): Map<string, PrLo
   for (const pr of prRows) {
     const hasSummary = summaryRows.some((s) => s.prId === pr.id);
     const completedExps = explanationRows.filter((e) => e.prId === pr.id && e.status === 'completed');
+    const completedRevs = reviewRows.filter((r) => r.prId === pr.id && r.status === 'completed');
     const prComments = commentRows.filter((c) => c.prId === pr.id);
     const pendingCommentCount = prComments.filter(
       (c) => !c.published && !c.outdated,
@@ -210,6 +221,12 @@ export function computeLocalStatuses(prRows: PullRequestRow[]): Map<string, PrLo
         cachedHeadSha = e.headSha;
       }
     }
+    for (const r of completedRevs) {
+      if (r.updatedAt >= latest) {
+        latest = r.updatedAt;
+        cachedHeadSha = r.headSha;
+      }
+    }
     for (const c of prComments) {
       if (c.updatedAt >= latest) {
         latest = c.updatedAt;
@@ -220,6 +237,7 @@ export function computeLocalStatuses(prRows: PullRequestRow[]): Map<string, PrLo
     result.set(pr.id, {
       hasSummary,
       hasExplanation: completedExps.length > 0,
+      hasReview: completedRevs.length > 0 || prComments.length > 0,
       pendingCommentCount,
       selectedCommentCount,
       cachedHeadSha,
@@ -366,12 +384,24 @@ export function listAnalyzedPrs(repoId?: string): AnalyzedPrItem[] {
   const db = getDb();
   const stats = new Map<
     string,
-    { summaryCount: number; explanationCount: number; commentCount: number; lastAnalyzedAt: string }
+    {
+      summaryCount: number;
+      explanationCount: number;
+      reviewedFileCount: number;
+      commentCount: number;
+      lastAnalyzedAt: string;
+    }
   >();
   const bump = (prId: string, ts: string) => {
     let entry = stats.get(prId);
     if (!entry) {
-      entry = { summaryCount: 0, explanationCount: 0, commentCount: 0, lastAnalyzedAt: ts };
+      entry = {
+        summaryCount: 0,
+        explanationCount: 0,
+        reviewedFileCount: 0,
+        commentCount: 0,
+        lastAnalyzedAt: ts,
+      };
       stats.set(prId, entry);
     }
     if (ts > entry.lastAnalyzedAt) entry.lastAnalyzedAt = ts;
@@ -394,6 +424,17 @@ export function listAnalyzedPrs(repoId?: string): AnalyzedPrItem[] {
     .all()) {
     if (e.status !== 'completed') continue;
     bump(e.prId, e.ts).explanationCount += 1;
+  }
+  for (const r of db
+    .select({
+      prId: fileReviews.prId,
+      status: fileReviews.status,
+      ts: fileReviews.updatedAt,
+    })
+    .from(fileReviews)
+    .all()) {
+    if (r.status !== 'completed') continue;
+    bump(r.prId, r.ts).reviewedFileCount += 1;
   }
   for (const c of db
     .select({ prId: reviewComments.prId, ts: reviewComments.updatedAt })
@@ -453,6 +494,7 @@ export function listAnalyzedPrs(repoId?: string): AnalyzedPrItem[] {
       localStatus: localStatuses.get(pr.id)!,
       summaryCount: stat.summaryCount,
       explanationCount: stat.explanationCount,
+      reviewedFileCount: stat.reviewedFileCount,
       commentCount: stat.commentCount,
       lastAnalyzedAt: stat.lastAnalyzedAt,
     });

@@ -12,6 +12,7 @@ import {
 } from '../db/repositories/prs.repo.js';
 import { listComments, getDraft } from '../db/repositories/comments.repo.js';
 import { listByPrHead as listExplanations } from '../db/repositories/explanations.repo.js';
+import { listFileReviewsByPrHead } from '../db/repositories/file-reviews.repo.js';
 import { githubProvider } from '../host/provider-instance.js';
 import { resolveGithubTokenWithFallback } from '../host/github-auth.js';
 import { runSseTask } from '../services/task-registry.js';
@@ -159,6 +160,7 @@ prsRoutes.get('/api/prs/:repoId/:prNumber/diff', async (c) => {
     mergeBaseSha,
     files,
     explanations: listExplanations(prRow.id, activeSha),
+    fileReviews: listFileReviewsByPrHead(prRow.id, activeSha),
     comments: listComments(prRow.id, activeSha),
   });
 });

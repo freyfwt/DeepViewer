@@ -1,4 +1,4 @@
-import type { FileExplanation } from './analysis.js';
+import type { FileExplanation, FileReview } from './analysis.js';
 import type { PrSummary } from './analysis.js';
 import type { ReviewComment, CommentThreadMsg } from './comment.js';
 
@@ -9,6 +9,7 @@ export type SseEvent =
   | { type: 'tool_call'; taskId: string; tool: string; summary: string }
   | { type: 'text_delta'; taskId: string; delta: string }
   | { type: 'file_explanation'; taskId: string; explanation: FileExplanation }
+  | { type: 'file_review'; taskId: string; review: FileReview }
   | { type: 'review_comment'; taskId: string; comment: ReviewComment }
   | { type: 'pr_summary'; taskId: string; summary: PrSummary }
   | { type: 'discussion_message'; taskId: string; message: CommentThreadMsg }

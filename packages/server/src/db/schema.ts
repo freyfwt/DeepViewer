@@ -91,6 +91,22 @@ export const fileExplanations = sqliteTable('file_explanations', {
   updatedAt: text('updated_at').notNull(),
 });
 
+export const fileReviews = sqliteTable('file_reviews', {
+  id: text('id').primaryKey(),
+  prId: text('pr_id')
+    .notNull()
+    .references(() => pullRequests.id, { onDelete: 'cascade' }),
+  headSha: text('head_sha').notNull(),
+  filePath: text('file_path').notNull(),
+  fileBlobSha: text('file_blob_sha').notNull(),
+  fileHunkHash: text('file_hunk_hash').notNull(),
+  status: text('status').notNull(), // 'pending'|'running'|'completed'|'failed'
+  commentCount: integer('comment_count').notNull().default(0),
+  model: text('model'),
+  errorMessage: text('error_message'),
+  updatedAt: text('updated_at').notNull(),
+});
+
 export const reviewComments = sqliteTable('review_comments', {
   id: text('id').primaryKey(),
   prId: text('pr_id')

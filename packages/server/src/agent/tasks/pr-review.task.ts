@@ -178,7 +178,11 @@ ${remoteCommentText}`;
           },
         });
 
+        const countsByFile: Record<string, number> = {};
+        for (const f of batch) countsByFile[f.path] = 0;
+
         for (const c of result.data.comments) {
+          countsByFile[c.filePath] = (countsByFile[c.filePath] ?? 0) + 1;
           const anchor = validateAndClampAnchor(ctx.diffFiles, {
             filePath: c.filePath,
             side: c.side,
@@ -203,6 +207,17 @@ ${remoteCommentText}`;
             },
           });
         }
+
+        // 通知外层本批所有文件均已检视完毕（包含 0 条意见的干净文件）
+        await emit({
+          type: 'result',
+          payload: {
+            batchCompleted: {
+              filePaths: batch.map((f) => f.path),
+              countsByFile,
+            },
+          },
+        });
 
         completedBatches += 1;
         await emit({

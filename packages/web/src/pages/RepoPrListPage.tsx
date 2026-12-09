@@ -31,8 +31,10 @@ export function RepoPrListPage() {
     enabled: Boolean(repoId),
   });
 
-  const rawItems: Array<PrListItem & Partial<Pick<AnalyzedPrItem, 'explanationCount' | 'commentCount' | 'lastAnalyzedAt'>>> =
-    state === 'analyzed' ? (analyzedQuery.data?.items ?? []) : (prsQuery.data?.items ?? []);
+  const rawItems: Array<
+    PrListItem &
+      Partial<Pick<AnalyzedPrItem, 'explanationCount' | 'reviewedFileCount' | 'commentCount' | 'lastAnalyzedAt'>>
+  > = state === 'analyzed' ? (analyzedQuery.data?.items ?? []) : (prsQuery.data?.items ?? []);
   const activeLoading = state === 'analyzed' ? analyzedQuery.isLoading : prsQuery.isLoading;
   const activeError = state === 'analyzed' ? analyzedQuery.error : prsQuery.error;
 
@@ -174,6 +176,11 @@ export function RepoPrListPage() {
                     {item.localStatus.hasExplanation && (
                       <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-400">
                         {item.explanationCount ? `已导读 ${item.explanationCount} 文件` : '已导读'}
+                      </span>
+                    )}
+                    {item.localStatus.hasReview && (item.commentCount ?? item.localStatus.pendingCommentCount) === 0 && (
+                      <span className="rounded bg-emerald-500/12 px-1.5 py-0.5 text-emerald-400">
+                        {item.reviewedFileCount ? `已检视 ${item.reviewedFileCount} 文件 · 无问题` : '已检视 · 无问题'}
                       </span>
                     )}
                     {(item.commentCount ?? item.localStatus.pendingCommentCount) > 0 && (

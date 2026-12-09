@@ -18,6 +18,7 @@ export type WatchedRepo = z.infer<typeof WatchedRepoSchema>;
 export const PrLocalStatusSchema = z.object({
   hasSummary: z.boolean(),
   hasExplanation: z.boolean(),
+  hasReview: z.boolean().default(false),
   pendingCommentCount: z.number().int(),
   selectedCommentCount: z.number().int(),
   cachedHeadSha: z.string().nullable(),
@@ -64,6 +65,7 @@ export const AnalyzedPrItemSchema = PrListItemSchema.extend({
   repoName: z.string(),
   summaryCount: z.number().int(),
   explanationCount: z.number().int(),
+  reviewedFileCount: z.number().int().default(0),
   commentCount: z.number().int(),
   lastAnalyzedAt: z.string(),
 });

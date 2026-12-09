@@ -35,7 +35,7 @@ export function AnalyzedPrsPage() {
       if (repoFilter !== 'all' && item.repoId !== repoFilter) return false;
       if (artifactFilter === 'summary' && !item.localStatus.hasSummary) return false;
       if (artifactFilter === 'explanation' && !item.localStatus.hasExplanation) return false;
-      if (artifactFilter === 'comment' && item.commentCount === 0) return false;
+      if (artifactFilter === 'comment' && item.commentCount === 0 && item.reviewedFileCount === 0) return false;
       if (!q) return true;
       return (
         item.title.toLowerCase().includes(q) ||
@@ -62,7 +62,7 @@ export function AnalyzedPrsPage() {
               ['all', '全部'],
               ['summary', '已摘要'],
               ['explanation', '已导读'],
-              ['comment', '有意见'],
+              ['comment', '已检视'],
             ] as Array<[ArtifactFilter, string]>
           ).map(([val, label]) => (
             <button
@@ -151,6 +151,11 @@ export function AnalyzedPrsPage() {
                   {item.explanationCount > 0 && (
                     <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-400">
                       已导读 {item.explanationCount} 文件
+                    </span>
+                  )}
+                  {item.reviewedFileCount > 0 && item.commentCount === 0 && (
+                    <span className="rounded bg-emerald-500/12 px-1.5 py-0.5 text-emerald-400">
+                      已检视 {item.reviewedFileCount} 文件 · 无问题
                     </span>
                   )}
                   {item.commentCount > 0 && (

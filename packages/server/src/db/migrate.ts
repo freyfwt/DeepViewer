@@ -95,6 +95,23 @@ export function runMigrations(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_file_exp_reuse
       ON file_explanations(pr_id, file_path, file_blob_sha, file_hunk_hash);
 
+    CREATE TABLE IF NOT EXISTS file_reviews (
+      id TEXT PRIMARY KEY,
+      pr_id TEXT NOT NULL REFERENCES pull_requests(id) ON DELETE CASCADE,
+      head_sha TEXT NOT NULL,
+      file_path TEXT NOT NULL,
+      file_blob_sha TEXT NOT NULL,
+      file_hunk_hash TEXT NOT NULL,
+      status TEXT NOT NULL,
+      comment_count INTEGER NOT NULL DEFAULT 0,
+      model TEXT,
+      error_message TEXT,
+      updated_at TEXT NOT NULL,
+      UNIQUE(pr_id, head_sha, file_path)
+    );
+    CREATE INDEX IF NOT EXISTS idx_file_rev_reuse
+      ON file_reviews(pr_id, file_path, file_blob_sha, file_hunk_hash);
+
     CREATE TABLE IF NOT EXISTS review_comments (
       id TEXT PRIMARY KEY,
       pr_id TEXT NOT NULL REFERENCES pull_requests(id) ON DELETE CASCADE,

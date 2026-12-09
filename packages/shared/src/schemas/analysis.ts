@@ -57,3 +57,21 @@ export const FileExplanationSchema = z.object({
   updatedAt: z.string(),
 });
 export type FileExplanation = z.infer<typeof FileExplanationSchema>;
+
+export const FileReviewStatusSchema = z.enum(['pending', 'running', 'completed', 'failed']);
+export type FileReviewStatus = z.infer<typeof FileReviewStatusSchema>;
+
+export const FileReviewSchema = z.object({
+  id: z.string(),
+  prId: z.string(),
+  headSha: z.string(),
+  filePath: z.string(),
+  fileBlobSha: z.string(),
+  fileHunkHash: z.string(),
+  status: FileReviewStatusSchema,
+  commentCount: z.number().int(),
+  model: z.string().nullable(),
+  errorMessage: z.string().nullable(),
+  updatedAt: z.string(),
+});
+export type FileReview = z.infer<typeof FileReviewSchema>;

@@ -561,4 +561,87 @@ describe('prs.repo + comments + explanations', () => {
     expect(prsRepo.listAnalyzedPrs(repoId)).toHaveLength(all.length);
     expect(prsRepo.listAnalyzedPrs('non-existent-repo')).toEqual([]);
   });
+
+  it('persists per-file clean reviews, inherits unchanged files on new commit, and includes PR in analyzed list', async () => {
+    const fileReviewsRepo = await import('../src/db/repositories/file-reviews.repo.js');
+    const cleanPr = prsRepo.upsertPr(repoId, {
+      prNumber: 1001,
+      title: 'Clean Reviewed PR',
+      state: 'open',
+      author: 'alice',
+      headRef: 'feat/clean',
+      baseRef: 'main',
+      headSha: 'sha_old_1',
+      baseSha: 'sha_base',
+      url: 'https://github.com/tester/demo/pull/1001',
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-02T00:00:00Z',
+    });
+
+    fileReviewsRepo.upsertFileReview({
+      prId: cleanPr.id,
+      headSha: 'sha_old_1',
+      filePath: 'src/ok.ts',
+      fileBlobSha: 'blob_ok',
+      fileHunkHash: 'hunk_ok',
+      status: 'completed',
+      commentCount: 0,
+      model: 'glm-5.3-flash',
+    });
+    fileReviewsRepo.upsertFileReview({
+      prId: cleanPr.id,
+      headSha: 'sha_old_1',
+      filePath: 'src/modified.ts',
+      fileBlobSha: 'blob_m1',
+      fileHunkHash: 'hunk_m1',
+      status: 'completed',
+      commentCount: 0,
+      model: 'glm-5.3-flash',
+    });
+
+    // 即使 0 条意见，也应出现在已分析 PR 列表且 hasReview=true
+    const analyzed = prsRepo.listAnalyzedPrs(repoId).find((p) => p.prNumber === 1001);
+    expect(analyzed).toBeDefined();
+    expect(analyzed!.reviewedFileCount).toBe(2);
+    expect(analyzed!.commentCount).toBe(0);
+    expect(analyzed!.localStatus.hasReview).toBe(true);
+
+    // 模拟新提交：src/ok.ts 未变，src/modified.ts 变更
+    const inherited = fileReviewsRepo.inheritUnchangedFileReviews(cleanPr.id, 'sha_new_2', [
+      {
+        path: 'src/ok.ts',
+        oldPath: null,
+        status: 'modified',
+        isBinary: false,
+        isIgnored: false,
+        isNonBusiness: false,
+        additions: 1,
+        deletions: 0,
+        fileBlobSha: 'blob_ok',
+        fileHunkHash: 'hunk_ok',
+        hunks: [],
+        legalLeftLines: [],
+        legalRightLines: [1],
+      },
+      {
+        path: 'src/modified.ts',
+        oldPath: null,
+        status: 'modified',
+        isBinary: false,
+        isIgnored: false,
+        isNonBusiness: false,
+        additions: 2,
+        deletions: 0,
+        fileBlobSha: 'blob_m2',
+        fileHunkHash: 'hunk_m2',
+        hunks: [],
+        legalLeftLines: [],
+        legalRightLines: [1, 2],
+      },
+    ]);
+    expect(inherited).toBe(1);
+    const nextList = fileReviewsRepo.listFileReviewsByPrHead(cleanPr.id, 'sha_new_2');
+    expect(nextList.map((r) => r.filePath)).toEqual(['src/ok.ts']);
+    expect(nextList[0]!.model).toBe('glm-5.3-flash');
+  });
 });

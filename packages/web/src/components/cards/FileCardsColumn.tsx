@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
-import type { ExplanationBlock, FileExplanation, ReviewComment } from '@deepviewer/shared';
+import { CheckCircle2, Loader2, RotateCcw } from 'lucide-react';
+import type { ExplanationBlock, FileExplanation, FileReview, ReviewComment } from '@deepviewer/shared';
 import { ExplanationCard } from './ExplanationCard.js';
 import { ReviewCommentCard } from './ReviewCommentCard.js';
 import { useWorkbenchStore } from '../../stores/workbench.store.js';
@@ -7,9 +8,11 @@ import { useWorkbenchStore } from '../../stores/workbench.store.js';
 export interface FileCardsColumnProps {
   filePath: string;
   explanations: FileExplanation[];
+  fileReview?: FileReview;
   comments: ReviewComment[];
   onUpdateComment: (comment: ReviewComment) => void;
   onDeleteComment: (commentId: string) => void;
+  onReviewFile?: () => void;
 }
 
 /**
@@ -21,9 +24,11 @@ export interface FileCardsColumnProps {
 export function FileCardsColumn({
   filePath,
   explanations,
+  fileReview,
   comments,
   onUpdateComment,
   onDeleteComment,
+  onReviewFile,
 }: FileCardsColumnProps) {
   const viewFilter = useWorkbenchStore((s) => s.viewFilter);
   const severityFilter = useWorkbenchStore((s) => s.severityFilter);
@@ -129,10 +134,44 @@ export function FileCardsColumn({
     return a.kind === 'explanation' ? -1 : 1;
   });
 
+  const reviewClean =
+    fileReview?.status === 'completed' &&
+    comments.length === 0 &&
+    viewFilter !== 'explanations' &&
+    viewFilter !== 'selected';
+
   return (
     <div className="flex flex-col gap-2.5">
       {entries.map((entry) => entry.render())}
-      {entries.length === 0 && (
+      {entries.length === 0 && reviewClean && (
+        <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/[0.05] px-4 py-4 text-xs text-emerald-300/90">
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 font-medium">
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+              AI 已检视该文件，未发现确凿问题
+            </span>
+            {onReviewFile && (
+              <button
+                onClick={onReviewFile}
+                className="flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-emerald-400/80 hover:bg-emerald-500/15 hover:text-emerald-200"
+              >
+                <RotateCcw className="h-3 w-3" /> 重检
+              </button>
+            )}
+          </div>
+          <p className="mt-1 text-[11px] text-slate-500">
+            检视于 {new Date(fileReview.updatedAt).toLocaleString()}
+            {fileReview.model ? ` · 模型 ${fileReview.model}` : ''}
+          </p>
+        </div>
+      )}
+      {entries.length === 0 && !reviewClean && fileReview?.status === 'running' && (
+        <div className="flex items-center justify-center gap-2 rounded-lg border border-[#3b62d9]/30 bg-[#141c30] px-4 py-5 text-xs text-[#93c5fd]">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          正在由 AI 检视该文件...
+        </div>
+      )}
+      {entries.length === 0 && !reviewClean && fileReview?.status !== 'running' && (
         <div className="rounded-lg border border-dashed border-[#2a3247] px-4 py-6 text-center text-xs text-slate-600">
           暂无导读 / 检视卡片
         </div>

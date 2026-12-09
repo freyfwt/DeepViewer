@@ -8,6 +8,7 @@ import {
   rowToDetailMeta,
 } from '../db/repositories/prs.repo.js';
 import { inheritUnchangedExplanations } from '../db/repositories/explanations.repo.js';
+import { inheritUnchangedFileReviews } from '../db/repositories/file-reviews.repo.js';
 import { reconcileCommentsOnNewCommit } from '../db/repositories/comments.repo.js';
 import { resolveGithubTokenWithFallback } from '../host/github-auth.js';
 import { githubProvider } from '../host/provider-instance.js';
@@ -106,6 +107,7 @@ export async function syncPrWorktree(opts: SyncPrOptions): Promise<SyncPrResult>
   let commentsOutdated = 0;
   if (headChanged || opts.force === true) {
     explanationsInherited = inheritUnchangedExplanations(prRow.id, result.headSha, diffFiles);
+    inheritUnchangedFileReviews(prRow.id, result.headSha, diffFiles);
     const reconcile = reconcileCommentsOnNewCommit(prRow.id, oldHeadSha ?? '', result.headSha, diffFiles);
     commentsMigrated = reconcile.migrated;
     commentsOutdated = reconcile.outdated;

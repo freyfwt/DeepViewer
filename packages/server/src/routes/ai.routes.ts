@@ -14,6 +14,12 @@ import {
   listSummaries,
 } from '../db/repositories/prs.repo.js';
 import { upsertExplanation, getByFile, markStatus } from '../db/repositories/explanations.repo.js';
+import {
+  upsertFileReview,
+  getFileReview,
+  deleteFileReviewsByPrHead,
+  deleteFileReview,
+} from '../db/repositories/file-reviews.repo.js';
 import { deleteUnpublishedAiComments, createComment } from '../db/repositories/comments.repo.js';
 import { attachSseToTask, runSseTask, taskRegistry } from '../services/task-registry.js';
 import { syncPrWorktree, computeMergeBase } from '../services/pr-sync.service.js';
@@ -473,6 +479,7 @@ const reviewBodySchema = z.object({
   filePaths: z.array(z.string()).optional(),
   providerId: z.string().optional(),
   clearPreviousAi: z.boolean().optional(),
+  force: z.boolean().optional(),
 });
 
 aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
@@ -480,7 +487,7 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
   const prNumber = Number(c.req.param('prNumber'));
   const parsed = reviewBodySchema.safeParse(await c.req.json().catch(() => ({})));
   if (!parsed.success) throw validationError('参数不正确', parsed.error.issues);
-  const { filePaths, providerId, clearPreviousAi } = parsed.data;
+  const { filePaths, providerId, clearPreviousAi, force } = parsed.data;
 
   return runSseTask(
     c,
@@ -492,13 +499,14 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
 
     if (clearPreviousAi) {
       const removed = deleteUnpublishedAiComments(loaded.prRow.id, loaded.prRow.headSha);
+      deleteFileReviewsByPrHead(loaded.prRow.id, loaded.prRow.headSha);
       await emit({
         type: 'progress',
         taskId,
         stage: 'clear',
         current: 0,
         total: 1,
-        message: `已清除 ${removed} 条未发布的旧 AI 意见`,
+        message: `已清除 ${removed} 条未发布的旧 AI 意见与旧检视标记`,
       });
     }
 
@@ -516,75 +524,170 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
     const agent = getAgentProvider(providerConfig.kind);
 
     let targets = files.filter((f) => !f.isIgnored && !f.isBinary && f.hunks.length > 0);
-    if (filePaths && filePaths.length > 0) {
-      targets = targets.filter((f) => filePaths.includes(f.path));
+    const explicitSubset = Boolean(filePaths && filePaths.length > 0);
+    if (explicitSubset) {
+      targets = targets.filter((f) => filePaths!.includes(f.path));
     }
     targets = sortFilesByReadingOrder(
       targets,
       getCachedReadingOrder(loaded.prRow.id, loaded.prRow.headSha),
     );
 
+    // 非强制且非指定单文件重跑时：跳过已检视完成的干净/已检文件，真正实现增量跳过
+    const shouldSkipCompleted = !force && !clearPreviousAi && !explicitSubset;
+    const pendingTargets: DiffFile[] = [];
+    let skippedCount = 0;
+    for (const file of targets) {
+      if (shouldSkipCompleted) {
+        const existing = getFileReview(loaded.prRow.id, loaded.prRow.headSha, file.path);
+        if (existing && existing.status === 'completed') {
+          skippedCount += 1;
+          await emit({ type: 'file_review', taskId, review: existing });
+          continue;
+        }
+      }
+      pendingTargets.push(file);
+    }
+
+    if (pendingTargets.length === 0) {
+      const msg =
+        targets.length === 0
+          ? '无需要检视的文本改动文件'
+          : `全部 ${targets.length} 个文件均已检视过（如需重跑请选择「强制全量重新执行」）`;
+      await emit({ type: 'progress', taskId, stage: 'review', current: targets.length, total: targets.length, message: msg });
+      return { stats: {}, summary: msg };
+    }
+
+    // 标记本轮待检视文件为 running 并实时推送
+    const remainingRunning = new Map<string, DiffFile>();
+    for (const file of pendingTargets) {
+      remainingRunning.set(file.path, file);
+      const runningRow = upsertFileReview({
+        prId: loaded.prRow.id,
+        headSha: loaded.prRow.headSha,
+        filePath: file.path,
+        fileBlobSha: file.fileBlobSha,
+        fileHunkHash: file.fileHunkHash,
+        status: 'running',
+        model: providerConfig.model,
+        errorMessage: null,
+      });
+      await emit({ type: 'file_review', taskId, review: runningRow });
+    }
+
     const events = agent.runTask(
       providerConfig,
       {
         kind: 'pr_review',
         ctx,
-        targetFiles: targets,
+        targetFiles: pendingTargets,
         remoteComments,
         customPrompt: settings.prompts.reviewPrompt,
       },
       signal,
     );
-    // 边消费边按批实时落库并推送 review_comment（中途取消也不丢失已完成批次）
+    // 边消费边按批实时落库并推送 review_comment 与 file_review（中途取消也不丢失已完成批次）
     const usage: { inputTokens?: number; outputTokens?: number } = {};
     let emittedComments = 0;
-    for await (const event of events) {
-      if (event.type === 'result') {
-        const { candidate } = event.payload as { candidate: Record<string, unknown>; id: string };
-        // 铁律：AI 意见入库强制 selectedForPublish=false（createComment 内部保证）
-        const comment = createComment({
-          prId: loaded.prRow.id,
-          headSha: loaded.prRow.headSha,
-          filePath: String(candidate['filePath']),
-          anchorType: candidate['anchorType'] as 'line' | 'file',
-          side: candidate['side'] as 'LEFT' | 'RIGHT',
-          startLine: (candidate['startLine'] as number | null) ?? null,
-          endLine: (candidate['endLine'] as number | null) ?? null,
-          severity: candidate['severity'] as
-            | 'blocker'
-            | 'bug'
-            | 'suggestion'
-            | 'nitpick'
-            | 'question',
-          source: 'ai',
-          title: String(candidate['title']),
-          body: String(candidate['body']),
-          lineAdjustedNote: (candidate['lineAdjustedNote'] as string | null) ?? null,
-        });
-        emittedComments += 1;
-        await emit({ type: 'review_comment', taskId, comment });
-      } else if (event.type === 'usage') {
-        usage.inputTokens = (usage.inputTokens ?? 0) + event.inputTokens;
-        usage.outputTokens = (usage.outputTokens ?? 0) + event.outputTokens;
-      } else if (event.type === 'progress') {
-        await emit({
-          type: 'progress',
-          taskId,
-          stage: event.stage,
-          current: event.current ?? 0,
-          total: event.total ?? 0,
-          message: event.message,
-        });
-      } else {
-        await emit({ ...event, taskId } as SseEvent);
+    try {
+      for await (const event of events) {
+        if (event.type === 'result') {
+          const payload = event.payload as {
+            candidate?: Record<string, unknown>;
+            batchCompleted?: { filePaths: string[]; countsByFile: Record<string, number> };
+          };
+          if (payload.batchCompleted) {
+            for (const fp of payload.batchCompleted.filePaths) {
+              const targetFile = remainingRunning.get(fp) ?? pendingTargets.find((f) => f.path === fp);
+              remainingRunning.delete(fp);
+              if (!targetFile) continue;
+              const completedRow = upsertFileReview({
+                prId: loaded.prRow.id,
+                headSha: loaded.prRow.headSha,
+                filePath: targetFile.path,
+                fileBlobSha: targetFile.fileBlobSha,
+                fileHunkHash: targetFile.fileHunkHash,
+                status: 'completed',
+                commentCount: payload.batchCompleted.countsByFile[fp] ?? 0,
+                model: providerConfig.model,
+                errorMessage: null,
+              });
+              await emit({ type: 'file_review', taskId, review: completedRow });
+            }
+          } else if (payload.candidate) {
+            const candidate = payload.candidate;
+            // 铁律：AI 意见入库强制 selectedForPublish=false（createComment 内部保证）
+            const comment = createComment({
+              prId: loaded.prRow.id,
+              headSha: loaded.prRow.headSha,
+              filePath: String(candidate['filePath']),
+              anchorType: candidate['anchorType'] as 'line' | 'file',
+              side: candidate['side'] as 'LEFT' | 'RIGHT',
+              startLine: (candidate['startLine'] as number | null) ?? null,
+              endLine: (candidate['endLine'] as number | null) ?? null,
+              severity: candidate['severity'] as
+                | 'blocker'
+                | 'bug'
+                | 'suggestion'
+                | 'nitpick'
+                | 'question',
+              source: 'ai',
+              title: String(candidate['title']),
+              body: String(candidate['body']),
+              lineAdjustedNote: (candidate['lineAdjustedNote'] as string | null) ?? null,
+            });
+            emittedComments += 1;
+            await emit({ type: 'review_comment', taskId, comment });
+          }
+        } else if (event.type === 'usage') {
+          usage.inputTokens = (usage.inputTokens ?? 0) + event.inputTokens;
+          usage.outputTokens = (usage.outputTokens ?? 0) + event.outputTokens;
+        } else if (event.type === 'progress') {
+          await emit({
+            type: 'progress',
+            taskId,
+            stage: event.stage,
+            current: event.current ?? 0,
+            total: event.total ?? 0,
+            message: event.message,
+          });
+        } else {
+          await emit({ ...event, taskId } as SseEvent);
+        }
       }
+      // 兜底：若任务被取消，清理尚未完成的 running 标记
+      if (signal.aborted && remainingRunning.size > 0) {
+        for (const fp of remainingRunning.keys()) {
+          deleteFileReview(loaded.prRow.id, loaded.prRow.headSha, fp);
+        }
+      }
+    } catch (err) {
+      const errMsg = (err as Error)?.message ?? '检视失败';
+      for (const [fp, file] of remainingRunning.entries()) {
+        if (signal.aborted) {
+          deleteFileReview(loaded.prRow.id, loaded.prRow.headSha, fp);
+        } else {
+          const failedRow = upsertFileReview({
+            prId: loaded.prRow.id,
+            headSha: loaded.prRow.headSha,
+            filePath: file.path,
+            fileBlobSha: file.fileBlobSha,
+            fileHunkHash: file.fileHunkHash,
+            status: 'failed',
+            model: providerConfig.model,
+            errorMessage: errMsg.slice(0, 300),
+          });
+          await emit({ type: 'file_review', taskId, review: failedRow });
+        }
+      }
+      throw err;
     }
+
+    const skipSuffix = skippedCount > 0 ? `（跳过已检视 ${skippedCount} 个）` : '';
     const reviewSummary =
-      targets.length === 0
-        ? '无需要检视的文本改动文件'
-        : emittedComments === 0
-          ? `已审查全部 ${targets.length} 个文件，未发现确凿问题`
-          : `已审查全部 ${targets.length} 个文件，共检出 ${emittedComments} 条意见`;
+      emittedComments === 0
+        ? `已审查 ${pendingTargets.length} 个文件${skipSuffix}，未发现确凿问题`
+        : `已审查 ${pendingTargets.length} 个文件${skipSuffix}，共检出 ${emittedComments} 条意见`;
     return { stats: usage, summary: reviewSummary };
     },
     { scopeKey: `${repoId}:${prNumber}`, detachOnDisconnect: true },

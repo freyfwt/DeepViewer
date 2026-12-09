@@ -13,10 +13,12 @@ import {
   ChevronRight,
   X,
   Loader2,
+  CheckCircle2,
 } from 'lucide-react';
 import type {
   DiffFile,
   FileExplanation,
+  FileReview,
   PrDetailMeta,
   ReviewComment,
   RemotePrComment,
@@ -41,6 +43,7 @@ interface DiffResponse {
   mergeBaseSha: string;
   files: DiffFile[];
   explanations: FileExplanation[];
+  fileReviews: FileReview[];
   comments: ReviewComment[];
 }
 
@@ -205,12 +208,13 @@ export function PrDetailPage() {
     }
   };
 
-  const runReview = async (opts: { filePaths?: string[]; clearPreviousAi?: boolean }) => {
+  const runReview = async (opts: { filePaths?: string[]; clearPreviousAi?: boolean; force?: boolean }) => {
     setPageError(null);
     if (opts.clearPreviousAi) {
-      // 同步清除本地缓存中未发布的旧 AI 意见，避免新旧混排
+      // 同步清除本地缓存中未发布的旧 AI 意见与旧检视状态，避免新旧混排
       updateDiffCache((old) => ({
         ...old,
+        fileReviews: [],
         comments: old.comments.filter((c) => !(c.source === 'ai' && !c.publishedReviewId)),
       }));
     }
@@ -219,7 +223,7 @@ export function PrDetailPage() {
     try {
       await consumeSsePost(
         `/api/prs/${repoId}/${prNumber}/review`,
-        { filePaths: opts.filePaths, clearPreviousAi: opts.clearPreviousAi },
+        { filePaths: opts.filePaths, clearPreviousAi: opts.clearPreviousAi, force: opts.force },
         {
           onEvent: (event) => {
             applyTaskEvent('review', event, { setRunningTask, updateRunningTask }, controller);
@@ -228,6 +232,12 @@ export function PrDetailPage() {
                 ...old,
                 comments: [...old.comments, event.comment],
               }));
+            } else if (event.type === 'file_review') {
+              updateDiffCache((old) => {
+                const prev = old.fileReviews ?? [];
+                const rest = prev.filter((r) => r.filePath !== event.review.filePath);
+                return { ...old, fileReviews: [...rest, event.review] };
+              });
             } else if (event.type === 'error') {
               setPageError(event.message);
             }
@@ -239,6 +249,7 @@ export function PrDetailPage() {
     } finally {
       setRunningTask('review', null);
       void outcomesQuery.refetch();
+      void queryClient.invalidateQueries({ queryKey: qk.prDiff(repoId ?? '', prNumber) });
     }
   };
 
@@ -326,6 +337,12 @@ export function PrDetailPage() {
                       (e) => e.filePath !== event.explanation.filePath,
                     );
                     return { ...old, explanations: [...rest, event.explanation] };
+                  });
+                } else if (event.type === 'file_review') {
+                  updateDiffCache((old) => {
+                    const prev = old.fileReviews ?? [];
+                    const rest = prev.filter((r) => r.filePath !== event.review.filePath);
+                    return { ...old, fileReviews: [...rest, event.review] };
                   });
                 } else if (event.type === 'review_comment') {
                   updateDiffCache((old) => {
@@ -606,6 +623,7 @@ export function PrDetailPage() {
         <FileDrawer
           files={orderedFiles}
           explanations={diff.explanations}
+          fileReviews={diff.fileReviews ?? []}
           comments={diff.comments}
           readingOrderMode={fileOrderMode === 'reading_order'}
           onToggleMode={() => setFileOrderMode(fileOrderMode === 'reading_order' ? 'file_tree' : 'reading_order')}
@@ -645,6 +663,7 @@ export function PrDetailPage() {
               diffLayout={diffLayout}
               remoteComments={remoteComments}
               explanations={diff.explanations.filter((e) => e.filePath === file.path)}
+              fileReview={(diff.fileReviews ?? []).find((r) => r.filePath === file.path)}
               comments={diff.comments.filter((c) => c.filePath === file.path)}
               onLineSelect={(sel) =>
                 setDraftLineSelection({ filePath: file.path, ...sel } as DraftLineSelection)
@@ -652,7 +671,7 @@ export function PrDetailPage() {
               onUpdateComment={updateCommentInCache}
               onDeleteComment={(id) => void deleteComment(id)}
               onRerunExplain={() => void runExplain({ force: true, filePaths: [file.path] })}
-              onReviewFile={() => void runReview({ filePaths: [file.path] })}
+              onReviewFile={() => void runReview({ filePaths: [file.path], force: true })}
             />
           ))}
         </div>
@@ -925,6 +944,7 @@ function AiTaskButton({
 function FileDrawer({
   files,
   explanations,
+  fileReviews,
   comments,
   readingOrderMode,
   onToggleMode,
@@ -934,6 +954,7 @@ function FileDrawer({
 }: {
   files: DiffFile[];
   explanations: FileExplanation[];
+  fileReviews: FileReview[];
   comments: ReviewComment[];
   readingOrderMode: boolean;
   onToggleMode: () => void;
@@ -966,6 +987,7 @@ function FileDrawer({
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
         {files.map((file, idx) => {
           const exp = explanations.find((e) => e.filePath === file.path);
+          const rev = fileReviews.find((r) => r.filePath === file.path);
           const fileComments = comments.filter((c) => c.filePath === file.path);
           const statusMeta = FILE_STATUS_META[file.status];
           return (
@@ -979,20 +1001,48 @@ function FileDrawer({
               <span className="mono min-w-0 flex-1 truncate text-xs text-slate-300">{file.path}</span>
               <span className="text-[11px] text-emerald-500/80">+{file.additions}</span>
               <span className="text-[11px] text-red-500/80">-{file.deletions}</span>
-              <span className="flex items-center gap-1">
+              <span className="flex shrink-0 items-center gap-1.5">
                 {/* 导读状态点 */}
                 <span
-                  title="导读状态"
+                  title={
+                    exp?.status === 'completed'
+                      ? '导读：已完成'
+                      : exp?.status === 'running'
+                        ? '导读：进行中'
+                        : exp?.status === 'failed'
+                          ? '导读：失败'
+                          : '导读：未生成'
+                  }
                   className={cn(
                     'h-1.5 w-1.5 rounded-full',
-                    exp?.status === 'completed' ? 'bg-emerald-500' : exp?.status === 'failed' ? 'bg-red-500' : exp?.status === 'running' ? 'bg-amber-400 animate-pulse' : 'bg-slate-700',
+                    exp?.status === 'completed'
+                      ? 'bg-sky-400'
+                      : exp?.status === 'failed'
+                        ? 'bg-red-500'
+                        : exp?.status === 'running'
+                          ? 'animate-pulse bg-amber-400'
+                          : 'bg-slate-700',
                   )}
                 />
-                {fileComments.length > 0 && (
-                  <span className="rounded bg-[#3b62d9]/20 px-1 text-[10px] text-[#8db2ff]">
+                {/* 检视状态标记 */}
+                {fileComments.length > 0 ? (
+                  <span
+                    title={`已检视：${fileComments.length} 条意见`}
+                    className="rounded bg-[#3b62d9]/20 px-1 text-[10px] text-[#8db2ff]"
+                  >
                     {fileComments.length}
                   </span>
-                )}
+                ) : rev?.status === 'completed' ? (
+                  <span title="AI 已检视：无问题" className="text-emerald-400">
+                    <CheckCircle2 className="h-3 w-3" />
+                  </span>
+                ) : rev?.status === 'running' ? (
+                  <span title="AI 检视中...">
+                    <Loader2 className="h-3 w-3 animate-spin text-[#8db2ff]" />
+                  </span>
+                ) : rev?.status === 'failed' ? (
+                  <span title={`检视失败：${rev.errorMessage ?? ''}`} className="h-1.5 w-1.5 rounded-full bg-red-500" />
+                ) : null}
               </span>
             </button>
           );
@@ -1011,6 +1061,7 @@ function FileSection({
   diffLayout,
   remoteComments,
   explanations,
+  fileReview,
   comments,
   onLineSelect,
   onUpdateComment,
@@ -1024,6 +1075,7 @@ function FileSection({
   diffLayout: 'unified' | 'split';
   remoteComments: RemotePrComment[];
   explanations: FileExplanation[];
+  fileReview?: FileReview;
   comments: ReviewComment[];
   onLineSelect: (sel: { side: 'LEFT' | 'RIGHT'; startLine: number; endLine: number }) => void;
   onUpdateComment: (c: ReviewComment) => void;
@@ -1090,6 +1142,35 @@ function FileSection({
             非业务 · 文件级导读
           </span>
         )}
+        {fileReview?.status === 'running' && (
+          <span className="flex shrink-0 items-center gap-1 rounded bg-[#3b62d9]/15 px-1.5 py-0.5 text-[11px] text-[#93c5fd]">
+            <Loader2 className="h-3 w-3 animate-spin" /> 检视中
+          </span>
+        )}
+        {fileReview?.status === 'completed' && comments.length === 0 && (
+          <span
+            title={`AI 已于 ${new Date(fileReview.updatedAt).toLocaleString()} 检视${fileReview.model ? `（${fileReview.model}）` : ''}，未发现确凿问题`}
+            className="flex shrink-0 items-center gap-1 rounded bg-emerald-500/12 px-1.5 py-0.5 text-[11px] text-emerald-400"
+          >
+            <CheckCircle2 className="h-3 w-3" /> 已检视 · 无问题
+          </span>
+        )}
+        {fileReview?.status === 'completed' && comments.length > 0 && (
+          <span
+            title={`AI 已于 ${new Date(fileReview.updatedAt).toLocaleString()} 检视${fileReview.model ? `（${fileReview.model}）` : ''}`}
+            className="flex shrink-0 items-center gap-1 rounded bg-[#3b62d9]/15 px-1.5 py-0.5 text-[11px] text-[#8db2ff]"
+          >
+            <CheckCircle2 className="h-3 w-3" /> 已检视 · {comments.length} 条
+          </span>
+        )}
+        {fileReview?.status === 'failed' && (
+          <span
+            title={fileReview.errorMessage ?? '检视失败'}
+            className="shrink-0 rounded bg-red-500/15 px-1.5 py-0.5 text-[11px] text-red-400"
+          >
+            检视失败
+          </span>
+        )}
         <span className="text-xs text-emerald-500">+{file.additions}</span>
         <span className="text-xs text-red-500">-{file.deletions}</span>
         <button
@@ -1123,9 +1204,11 @@ function FileSection({
           <FileCardsColumn
             filePath={file.path}
             explanations={explanations}
+            fileReview={fileReview}
             comments={comments}
             onUpdateComment={onUpdateComment}
             onDeleteComment={onDeleteComment}
+            onReviewFile={onReviewFile}
           />
         </div>
       )}

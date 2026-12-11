@@ -163,6 +163,7 @@ ${legalLinesHint}
 ## GitHub 上已有的评论（勿重复提出）
 ${remoteCommentText}`;
 
+        const batchFilePaths = batch.map((f) => f.path);
         const result = await runStructuredAgentLoop({
           client: createLlmClientFor(providerConfig.protocol),
           provider: providerConfig,
@@ -171,11 +172,18 @@ ${remoteCommentText}`;
           tools: scopedTools,
           maxSteps,
           taskLabel: totalBatches > 1 ? `批次 ${batchIndex + 1}/${totalBatches}` : batch[0]!.path.split('/').pop(),
+          filePaths: batchFilePaths,
           executeTool: (name, argsJson, sig) => executor.execute(name, argsJson, sig),
           schema: PrReviewOutputSchema,
           signal,
           onEvent: async (event) => {
-            if (event.type === 'tool_call' || event.type === 'progress') await emit(event);
+            if (
+              event.type === 'tool_call' ||
+              event.type === 'progress' ||
+              event.type === 'reasoning_delta'
+            ) {
+              await emit(event);
+            }
           },
         });
 
@@ -209,13 +217,14 @@ ${remoteCommentText}`;
           });
         }
 
-        // 通知外层本批所有文件均已检视完毕（包含 0 条意见的干净文件）
+        // 通知外层本批所有文件均已检视完毕（包含 0 条意见的干净文件及查证过程摘要）
         await emit({
           type: 'result',
           payload: {
             batchCompleted: {
-              filePaths: batch.map((f) => f.path),
+              filePaths: batchFilePaths,
               countsByFile,
+              trace: result.trace,
             },
           },
         });

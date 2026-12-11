@@ -221,6 +221,9 @@ export function createOpenAiResponsesClient(): LlmClient {
           opts.onDelta?.(parsed['delta']);
           opts.onActivity?.(content.length, 'content');
         } else if (type === 'response.reasoning_summary_text.delta' || type === 'response.reasoning_text.delta') {
+          if (typeof parsed['delta'] === 'string' && parsed['delta']) {
+            opts.onReasoningDelta?.(parsed['delta']);
+          }
           opts.onActivity?.(content.length, 'reasoning');
         } else if (type === 'response.output_item.added') {
           const item = parsed['item'] as ResponsesOutputItem | undefined;

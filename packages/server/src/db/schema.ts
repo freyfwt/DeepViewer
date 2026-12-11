@@ -104,6 +104,7 @@ export const fileReviews = sqliteTable('file_reviews', {
   commentCount: integer('comment_count').notNull().default(0),
   model: text('model'),
   errorMessage: text('error_message'),
+  traceJson: text('trace_json'),
   updatedAt: text('updated_at').notNull(),
 });
 

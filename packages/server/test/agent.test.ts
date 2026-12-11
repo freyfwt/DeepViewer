@@ -904,13 +904,19 @@ describe('harness optimizations (parallel tools, dedup, context preloader, fallb
     expect(calls).toBe(1);
   });
 
-  it('compacts old bulky tool results and injects step-budget convergence nudge', async () => {
+  it('preserves append-only prefix for KV-cache and echoes reasoning_content across tool turns', async () => {
     const { buildStructuredStepMessages } = await import('../src/agent/builtin.provider.js');
+    const { createOpenAiClient } = await import('../src/agent/llm-clients/openai.client.js');
     const big = `${'A'.repeat(900)}${'M'.repeat(1200)}${'Z'.repeat(500)}`;
     const messages = [
       { role: 'system' as const, content: 'sys' },
       { role: 'user' as const, content: 'review' },
-      { role: 'assistant' as const, content: '', toolCalls: [{ id: 't1', name: 'read_file', argumentsJson: '{}' }] },
+      {
+        role: 'assistant' as const,
+        content: '',
+        reasoningContent: '第一轮思考：先查定义',
+        toolCalls: [{ id: 't1', name: 'read_file', argumentsJson: '{}' }],
+      },
       { role: 'tool' as const, content: big, toolCallId: 't1' },
       { role: 'assistant' as const, content: '', toolCalls: [{ id: 't2', name: 'read_file', argumentsJson: '{}' }] },
       { role: 'tool' as const, content: big, toolCallId: 't2' },
@@ -923,11 +929,8 @@ describe('harness optimizations (parallel tools, dedup, context preloader, fallb
       maxToolSteps: 10,
       hasTools: true,
     });
-    // 第 1 轮（早于最近 2 轮）超长输出被折叠，第 2/3 轮完整保留，且原数组不被修改
-    expect(stepMsgs[3]!.content).toContain('已折叠早期第 1 轮工具输出');
-    expect(stepMsgs[3]!.content.length).toBeLessThan(big.length);
-    expect(stepMsgs[3]!.toolCallId).toBe('t1');
-    expect(messages[3]!.content).toBe(big);
+    // 严格 Append-Only：历史 tool 输出原样保留，不破坏 Prefix KV-Cache
+    expect(stepMsgs[3]!.content).toBe(big);
     expect(stepMsgs[5]!.content).toBe(big);
     expect(stepMsgs[7]!.content).toBe(big);
     expect(stepMsgs[8]).toMatchObject({ role: 'user' });
@@ -941,5 +944,137 @@ describe('harness optimizations (parallel tools, dedup, context preloader, fallb
     });
     expect(penultimate[8]).toMatchObject({ role: 'user' });
     expect(penultimate[8]!.content).toContain('仅剩最后 1 轮工具调用');
+
+    // 验证 OpenAI 客户端流式提取 reasoning_content 并在下一轮 assistant tool_calls 中原样回传
+    const origFetch = globalThis.fetch;
+    const sentPayloads: Array<Record<string, unknown>> = [];
+    let callIdx = 0;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      callIdx += 1;
+      sentPayloads.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+      if (callIdx === 1) {
+        const sse1 = [
+          'data: {"choices":[{"delta":{"reasoning_content":"先检查 helper 定义"}}]}\n\n',
+          'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"read_file","arguments":"{\\"path\\":\\"a.py\\"}"}}]}}]}\n\n',
+          'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n',
+          'data: [DONE]\n\n',
+        ].join('');
+        return new Response(sse1, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+      }
+      const sse2 = [
+        'data: {"choices":[{"delta":{"content":"{\\"ok\\":true}"}}]}\n\n',
+        'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n',
+        'data: [DONE]\n\n',
+      ].join('');
+      return new Response(sse2, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+    }) as typeof fetch;
+    try {
+      const client = createOpenAiClient();
+      const res = await runStructuredAgentLoop({
+        client,
+        provider: providerConfig,
+        systemPrompt: 'sys',
+        userPrompt: 'u',
+        tools: [{ name: 'read_file', description: '', parameters: {} }],
+        executeTool: async () => 'def helper(): pass',
+        schema: z.object({ ok: z.boolean() }),
+        signal,
+      });
+      expect(res.data).toEqual({ ok: true });
+      const secondMessages = sentPayloads[1]!['messages'] as Array<Record<string, unknown>>;
+      const assistantTurn = secondMessages.find((m) => m['role'] === 'assistant');
+      expect(assistantTurn?.['reasoning_content']).toBe('先检查 helper 定义');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('formats human-readable tool summaries, streams reasoning_delta, and caches task traces for refresh recovery', async () => {
+    const { formatToolCallSummary } = await import('../src/agent/builtin.provider.js');
+    const { TaskRegistry } = await import('../src/services/task-registry.js');
+
+    expect(formatToolCallSummary('read_file', '{"path":"src/a.py","startLine":10,"endLine":50}')).toBe(
+      '读取 src/a.py:10-50',
+    );
+    expect(formatToolCallSummary('search_code', '{"query":"expert_buffer","path":"vllm_ascend"}')).toBe(
+      '搜索 "expert_buffer"（vllm_ascend）',
+    );
+    expect(formatToolCallSummary('git_show_base', '{"path":"src/a.py"}')).toBe('对比基线 src/a.py');
+
+    const events: Array<Record<string, unknown>> = [];
+    let stepCalls = 0;
+    const client = {
+      async complete(opts: { onReasoningDelta?: (d: string) => void }) {
+        stepCalls += 1;
+        if (stepCalls === 1) {
+          opts.onReasoningDelta?.('先核查一下函数签名和调用点');
+          return {
+            content: '',
+            toolCalls: [{ id: 'tc1', name: 'read_file', argumentsJson: '{"path":"src/a.py","startLine":1,"endLine":40}' }],
+          };
+        }
+        opts.onReasoningDelta?.('确认没有越界风险，可以输出最终 JSON');
+        return { content: '{"ok":true}', toolCalls: [] };
+      },
+    };
+    const res = await runStructuredAgentLoop({
+      client,
+      provider: providerConfig,
+      systemPrompt: 'sys',
+      userPrompt: 'u',
+      tools: [{ name: 'read_file', description: '', parameters: {} }],
+      filePaths: ['src/a.py'],
+      taskLabel: 'a.py',
+      executeTool: async () => 'def foo(): pass',
+      schema: z.object({ ok: z.boolean() }),
+      signal,
+      onEvent: (ev) => {
+        events.push(ev as unknown as Record<string, unknown>);
+      },
+    });
+    expect(res.data).toEqual({ ok: true });
+    expect(res.trace.steps).toBe(2);
+    expect(res.trace.toolCalls).toEqual(['读取 src/a.py:1-40']);
+    expect(res.trace.thinkingPreview).toContain('确认没有越界风险');
+    expect(events.some((e) => e['type'] === 'reasoning_delta' && e['reset'] === true)).toBe(true);
+
+    // TaskRegistry 缓存轨迹与思考流，但忽略高频 llm_heartbeat 噪音
+    const reg = new TaskRegistry();
+    const task = reg.create('review', 'repo1:42');
+    reg.publish(task, {
+      type: 'progress',
+      taskId: task.taskId,
+      stage: 'llm_step',
+      current: 0,
+      total: 0,
+      message: 'a.py · 第 1/10 轮推理中…',
+      filePaths: ['src/a.py'],
+    });
+    reg.publish(task, {
+      type: 'progress',
+      taskId: task.taskId,
+      stage: 'llm_heartbeat',
+      current: 0,
+      total: 0,
+      message: '心跳噪音不应写入轨迹',
+      filePaths: ['src/a.py'],
+    });
+    reg.publish(task, {
+      type: 'tool_call',
+      taskId: task.taskId,
+      tool: 'read_file',
+      summary: '读取 src/a.py:1-40',
+      filePaths: ['src/a.py'],
+    });
+    reg.publish(task, {
+      type: 'reasoning_delta',
+      taskId: task.taskId,
+      delta: '正在检查空指针边界',
+      filePaths: ['src/a.py'],
+      reset: true,
+    });
+    const snap = reg.listByScope('repo1:42')[0]!;
+    expect(snap.traces.map((t) => t.label)).toEqual(['a.py · 第 1/10 轮推理中…', '读取 src/a.py:1-40']);
+    expect(snap.reasoningByFile?.['src/a.py']).toBe('正在检查空指针边界');
   });
 });

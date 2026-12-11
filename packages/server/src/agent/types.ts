@@ -56,8 +56,22 @@ export type AgentTaskInput =
 
 /** Agent 引擎内部事件（由 routes 映射为 SSE SseEvent） */
 export type AgentInternalEvent =
-  | { type: 'progress'; stage: string; message: string; current?: number; total?: number }
-  | { type: 'tool_call'; tool: string; summary: string }
+  | {
+      type: 'progress';
+      stage: string;
+      message: string;
+      current?: number;
+      total?: number;
+      filePaths?: string[];
+    }
+  | { type: 'tool_call'; tool: string; summary: string; filePaths?: string[] }
+  | {
+      type: 'reasoning_delta';
+      delta: string;
+      step?: number;
+      filePaths?: string[];
+      reset?: boolean;
+    }
   | { type: 'text_delta'; delta: string }
   | { type: 'result'; payload: unknown }
   | { type: 'usage'; inputTokens: number; outputTokens: number };
@@ -82,12 +96,15 @@ export interface LlmToolCall {
 export interface LlmMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string;
+  /** 推理模型（GLM-5 / DeepSeek 等）在多轮工具调用间的思考链，需原样回传以保持思考连贯性与 Prefix KV-Cache 命中 */
+  reasoningContent?: string;
   toolCalls?: LlmToolCall[];
   toolCallId?: string;
 }
 
 export interface LlmStepResult {
   content: string;
+  reasoningContent?: string;
   toolCalls: LlmToolCall[];
   finishReason?: string;
   usage?: { inputTokens: number; outputTokens: number };
@@ -113,6 +130,8 @@ export interface LlmRequestOptions {
   jsonMode?: boolean;
   stream?: boolean;
   onDelta?: (delta: string) => void;
+  /** 流式收到思考增量时的回调（GLM/DeepSeek reasoning_content、Anthropic thinking、Responses reasoning） */
+  onReasoningDelta?: (delta: string) => void;
   /** 流式收到新分片时的活性回调（用于 UI 展示实时思考/输出字节心跳） */
   onActivity?: (charsReceived: number, channel: 'content' | 'reasoning') => void;
   onUsage?: (usage: { inputTokens: number; outputTokens: number }) => void;
@@ -139,5 +158,7 @@ export interface StructuredLoopOptions<T> {
   jsonMode?: boolean;
   /** 进度事件展示前缀（如文件路径或批次号） */
   taskLabel?: string;
+  /** 关联的目标文件路径（用于并发批次事件路由到对应文件卡片） */
+  filePaths?: string[];
   onEvent?: (event: AgentInternalEvent) => void | Promise<void>;
 }

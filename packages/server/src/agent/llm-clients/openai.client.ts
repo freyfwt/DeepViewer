@@ -29,12 +29,16 @@ function toOpenAiMessages(messages: LlmMessage[]): Array<Record<string, unknown>
       return {
         role: 'assistant',
         content: msg.content || null,
+        ...(msg.reasoningContent ? { reasoning_content: msg.reasoningContent } : {}),
         tool_calls: msg.toolCalls.map((tc) => ({
           id: tc.id,
           type: 'function',
           function: { name: tc.name, arguments: tc.argumentsJson },
         })),
       };
+    }
+    if (msg.role === 'assistant' && msg.reasoningContent) {
+      return { role: 'assistant', content: msg.content, reasoning_content: msg.reasoningContent };
     }
     return { role: msg.role, content: msg.content };
   });
@@ -201,6 +205,7 @@ export function createOpenAiClient(): LlmClient {
             }
             if (delta?.reasoning_content) {
               reasoningContent += delta.reasoning_content;
+              opts.onReasoningDelta?.(delta.reasoning_content);
               opts.onActivity?.(content.length + reasoningContent.length, 'reasoning');
             }
             if (delta?.tool_calls) {
@@ -226,7 +231,13 @@ export function createOpenAiClient(): LlmClient {
             : toolCalls.length === 0 && reasoningContent
               ? reasoningContent
               : content;
-        return { content: finalContent, toolCalls, finishReason, usage };
+        return {
+          content: finalContent,
+          ...(reasoningContent ? { reasoningContent } : {}),
+          toolCalls,
+          finishReason,
+          usage,
+        };
       }
 
       const json = (await res.json()) as OpenAiResponse;
@@ -247,6 +258,7 @@ export function createOpenAiClient(): LlmClient {
             : rawContent;
       return {
         content,
+        ...(message?.reasoning_content ? { reasoningContent: message.reasoning_content } : {}),
         toolCalls,
         finishReason: choice?.finish_reason ?? undefined,
         usage: json.usage

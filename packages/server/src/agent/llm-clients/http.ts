@@ -1,9 +1,10 @@
 import { AppError } from '../../errors.js';
 
 const RETRYABLE_STATUS = new Set([429, 502, 503, 504]);
-export const DEFAULT_HEADERS_TIMEOUT_MS = 60_000;
-export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 45_000;
-export const DEFAULT_STEP_TIMEOUT_MS = 180_000;
+/** 对齐 Codex 流式容忍度：允许慢冷 Prefill/深度思考停顿，不在 45s/180s 误杀正在吐字的流 */
+export const DEFAULT_HEADERS_TIMEOUT_MS = 120_000;
+export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 120_000;
+export const DEFAULT_STEP_TIMEOUT_MS = 600_000;
 
 export type LlmStreamTimeoutReason = 'idle' | 'total' | 'stream_error';
 

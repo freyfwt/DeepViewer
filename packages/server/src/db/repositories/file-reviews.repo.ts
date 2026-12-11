@@ -1,6 +1,7 @@
 import { nanoid } from 'nanoid';
 import { and, asc, eq } from 'drizzle-orm';
-import type { DiffFile, FileReview, FileReviewStatus } from '@deepviewer/shared';
+import type { DiffFile, FileReview, FileReviewStatus, FileReviewTrace } from '@deepviewer/shared';
+import { FileReviewTraceSchema } from '@deepviewer/shared';
 import { getDb } from '../client.js';
 import { fileReviews } from '../schema.js';
 
@@ -15,7 +16,18 @@ interface FileReviewRow {
   commentCount: number;
   model: string | null;
   errorMessage: string | null;
+  traceJson: string | null;
   updatedAt: string;
+}
+
+function parseTrace(raw: string | null): FileReviewTrace | null {
+  if (!raw) return null;
+  try {
+    const parsed = FileReviewTraceSchema.safeParse(JSON.parse(raw) as unknown);
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
 }
 
 function toDomain(row: FileReviewRow): FileReview {
@@ -30,6 +42,7 @@ function toDomain(row: FileReviewRow): FileReview {
     commentCount: row.commentCount,
     model: row.model,
     errorMessage: row.errorMessage,
+    trace: parseTrace(row.traceJson),
     updatedAt: row.updatedAt,
   };
 }
@@ -44,12 +57,15 @@ export function upsertFileReview(input: {
   commentCount?: number;
   model?: string | null;
   errorMessage?: string | null;
+  trace?: FileReviewTrace | null;
 }): FileReview {
   const now = new Date().toISOString();
   const existing = getFileReview(input.prId, input.headSha, input.filePath);
   const id = existing?.id ?? nanoid();
   const commentCount = input.commentCount ?? existing?.commentCount ?? 0;
   const model = input.model !== undefined ? input.model : (existing?.model ?? null);
+  const trace = input.trace !== undefined ? input.trace : (existing?.trace ?? null);
+  const traceJson = trace ? JSON.stringify(trace) : null;
 
   getDb()
     .insert(fileReviews)
@@ -64,6 +80,7 @@ export function upsertFileReview(input: {
       commentCount,
       model,
       errorMessage: input.errorMessage ?? null,
+      traceJson,
       updatedAt: now,
     })
     .onConflictDoUpdate({
@@ -75,6 +92,7 @@ export function upsertFileReview(input: {
         commentCount,
         model,
         errorMessage: input.errorMessage ?? null,
+        traceJson,
         updatedAt: now,
       },
     })
@@ -187,6 +205,7 @@ export function inheritUnchangedFileReviews(
       commentCount: source.commentCount,
       model: source.model,
       errorMessage: null,
+      trace: parseTrace(source.traceJson),
     });
     inherited += 1;
   }

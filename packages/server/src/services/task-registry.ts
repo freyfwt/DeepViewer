@@ -1,8 +1,11 @@
 import { nanoid } from 'nanoid';
 import type { Context } from 'hono';
 import { streamSSE } from 'hono/streaming';
-import type { SseEvent } from '@deepviewer/shared';
+import type { SseEvent, TaskTraceEntry } from '@deepviewer/shared';
 import { AppError } from '../errors.js';
+
+const MAX_TASK_TRACES = 80;
+const MAX_REASONING_BUFFER = 2_400;
 
 export interface ActiveTaskSnapshot {
   taskId: string;
@@ -13,6 +16,9 @@ export interface ActiveTaskSnapshot {
   total: number;
   startedAt: number;
   lastToolCall?: string;
+  traces: TaskTraceEntry[];
+  latestReasoning?: string;
+  reasoningByFile?: Record<string, string>;
 }
 
 export interface TaskOutcomeSnapshot {
@@ -36,6 +42,9 @@ interface RunningTask {
   total: number;
   startedAt: number;
   lastToolCall?: string;
+  traces: TaskTraceEntry[];
+  latestReasoning: string;
+  reasoningByFile: Record<string, string>;
   subscribers: Set<(event: SseEvent) => void>;
   done: boolean;
 }
@@ -60,6 +69,9 @@ export class TaskRegistry {
       current: 0,
       total: 0,
       startedAt: Date.now(),
+      traces: [],
+      latestReasoning: '',
+      reasoningByFile: {},
       subscribers: new Set(),
       done: false,
     };
@@ -88,12 +100,23 @@ export class TaskRegistry {
         total: task.total,
         startedAt: task.startedAt,
         lastToolCall: task.lastToolCall,
+        traces: [...task.traces],
+        ...(task.latestReasoning ? { latestReasoning: task.latestReasoning } : {}),
+        ...(Object.keys(task.reasoningByFile).length > 0
+          ? { reasoningByFile: { ...task.reasoningByFile } }
+          : {}),
       });
     }
     return out;
   }
 
   publish(task: RunningTask, event: SseEvent): void {
+    const pushTrace = (entry: TaskTraceEntry) => {
+      task.traces.push(entry);
+      if (task.traces.length > MAX_TASK_TRACES) {
+        task.traces.splice(0, task.traces.length - MAX_TASK_TRACES);
+      }
+    };
     if (event.type === 'progress') {
       task.message = event.message;
       // total > 0 才更新进度分母，避免子步推理提示覆盖外层 (current/total)
@@ -101,8 +124,33 @@ export class TaskRegistry {
         task.current = event.current;
         task.total = event.total;
       }
+      if (event.stage !== 'llm_heartbeat' && event.message) {
+        pushTrace({
+          kind: event.stage === 'llm_step' ? 'step' : 'info',
+          label: event.message,
+          ...(event.filePaths ? { filePaths: event.filePaths } : {}),
+          at: Date.now(),
+        });
+      }
     } else if (event.type === 'tool_call') {
-      task.lastToolCall = event.summary || event.tool;
+      const label = event.summary || event.tool;
+      task.lastToolCall = label;
+      pushTrace({
+        kind: 'tool',
+        label,
+        tool: event.tool,
+        ...(event.filePaths ? { filePaths: event.filePaths } : {}),
+        at: Date.now(),
+      });
+    } else if (event.type === 'reasoning_delta') {
+      const nextGlobal = event.reset ? event.delta : `${task.latestReasoning}${event.delta}`;
+      task.latestReasoning = nextGlobal.slice(-MAX_REASONING_BUFFER);
+      if (event.filePaths && event.filePaths.length > 0) {
+        for (const fp of event.filePaths) {
+          const prev = event.reset ? '' : (task.reasoningByFile[fp] ?? '');
+          task.reasoningByFile[fp] = `${prev}${event.delta}`.slice(-MAX_REASONING_BUFFER);
+        }
+      }
     }
     for (const sub of [...task.subscribers]) {
       try {

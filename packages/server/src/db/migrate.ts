@@ -106,6 +106,7 @@ export function runMigrations(db: Database.Database): void {
       comment_count INTEGER NOT NULL DEFAULT 0,
       model TEXT,
       error_message TEXT,
+      trace_json TEXT,
       updated_at TEXT NOT NULL,
       UNIQUE(pr_id, head_sha, file_path)
     );
@@ -155,4 +156,10 @@ export function runMigrations(db: Database.Database): void {
       updated_at TEXT NOT NULL
     );
   `);
+
+  // 幂等增量列迁移（兼容已存在的旧版 SQLite 数据库）
+  const fileReviewCols = db.prepare('PRAGMA table_info(file_reviews)').all() as Array<{ name: string }>;
+  if (!fileReviewCols.some((col) => col.name === 'trace_json')) {
+    db.exec('ALTER TABLE file_reviews ADD COLUMN trace_json TEXT');
+  }
 }

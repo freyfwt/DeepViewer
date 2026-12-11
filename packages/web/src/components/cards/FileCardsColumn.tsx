@@ -1,8 +1,13 @@
 import type { ReactNode } from 'react';
-import { CheckCircle2, Loader2, RotateCcw } from 'lucide-react';
+import { CheckCircle2, RotateCcw } from 'lucide-react';
 import type { ExplanationBlock, FileExplanation, FileReview, ReviewComment } from '@deepviewer/shared';
 import { ExplanationCard } from './ExplanationCard.js';
 import { ReviewCommentCard } from './ReviewCommentCard.js';
+import {
+  LiveFileReviewTraceCard,
+  CompletedReviewTraceDisclosure,
+} from './ReviewTracePanel.js';
+import { cancelTask } from '../../lib/api.js';
 import { useWorkbenchStore } from '../../stores/workbench.store.js';
 
 export interface FileCardsColumnProps {
@@ -35,6 +40,7 @@ export function FileCardsColumn({
   const activeAnchor = useWorkbenchStore((s) => s.activeAnchor);
   const setActiveAnchor = useWorkbenchStore((s) => s.setActiveAnchor);
   const setActiveDiscussionCommentId = useWorkbenchStore((s) => s.setActiveDiscussionCommentId);
+  const runningReview = useWorkbenchStore((s) => s.runningTasks['review']);
 
   const fileExplanations: ExplanationBlock[] = explanations.flatMap((e) =>
     e.status === 'completed' ? e.blocks.filter((b) => b.granularity === 'file') : [],
@@ -140,8 +146,21 @@ export function FileCardsColumn({
     viewFilter !== 'explanations' &&
     viewFilter !== 'selected';
 
+  const showReviewTrace =
+    fileReview?.status === 'completed' &&
+    Boolean(fileReview.trace) &&
+    viewFilter !== 'explanations' &&
+    viewFilter !== 'selected';
+
   return (
     <div className="flex flex-col gap-2.5">
+      {fileReview?.status === 'running' && (
+        <LiveFileReviewTraceCard
+          filePath={filePath}
+          running={runningReview}
+          onCancel={runningReview ? () => cancelTask(runningReview) : undefined}
+        />
+      )}
       {entries.map((entry) => entry.render())}
       {entries.length === 0 && reviewClean && (
         <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/[0.05] px-4 py-4 text-xs text-emerald-300/90">
@@ -163,13 +182,13 @@ export function FileCardsColumn({
             检视于 {new Date(fileReview.updatedAt).toLocaleString()}
             {fileReview.model ? ` · 模型 ${fileReview.model}` : ''}
           </p>
+          {fileReview.trace && (
+            <CompletedReviewTraceDisclosure trace={fileReview.trace} model={fileReview.model} />
+          )}
         </div>
       )}
-      {entries.length === 0 && !reviewClean && fileReview?.status === 'running' && (
-        <div className="flex items-center justify-center gap-2 rounded-lg border border-[#3b62d9]/30 bg-[#141c30] px-4 py-5 text-xs text-[#93c5fd]">
-          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          正在由 AI 检视该文件...
-        </div>
+      {!(entries.length === 0 && reviewClean) && showReviewTrace && fileReview?.trace && (
+        <CompletedReviewTraceDisclosure trace={fileReview.trace} model={fileReview.model} />
       )}
       {entries.length === 0 && !reviewClean && fileReview?.status !== 'running' && (
         <div className="rounded-lg border border-dashed border-[#2a3247] px-4 py-6 text-center text-xs text-slate-600">

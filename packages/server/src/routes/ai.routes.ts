@@ -137,6 +137,7 @@ async function consumeTaskEvents(
         current: event.current ?? 0,
         total: event.total ?? 0,
         message: event.message,
+        ...(event.filePaths ? { filePaths: event.filePaths } : {}),
       });
     } else {
       await sseEmit({ ...event, taskId } as SseEvent);
@@ -594,7 +595,11 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
         if (event.type === 'result') {
           const payload = event.payload as {
             candidate?: Record<string, unknown>;
-            batchCompleted?: { filePaths: string[]; countsByFile: Record<string, number> };
+            batchCompleted?: {
+              filePaths: string[];
+              countsByFile: Record<string, number>;
+              trace?: import('@deepviewer/shared').FileReviewTrace;
+            };
           };
           if (payload.batchCompleted) {
             for (const fp of payload.batchCompleted.filePaths) {
@@ -611,6 +616,7 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
                 commentCount: payload.batchCompleted.countsByFile[fp] ?? 0,
                 model: providerConfig.model,
                 errorMessage: null,
+                trace: payload.batchCompleted.trace ?? null,
               });
               await emit({ type: 'file_review', taskId, review: completedRow });
             }
@@ -650,6 +656,7 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
             current: event.current ?? 0,
             total: event.total ?? 0,
             message: event.message,
+            ...(event.filePaths ? { filePaths: event.filePaths } : {}),
           });
         } else {
           await emit({ ...event, taskId } as SseEvent);

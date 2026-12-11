@@ -1,5 +1,8 @@
 import { create } from 'zustand';
-import type { CommentSeverity, DiffSide, SseEvent } from '@deepviewer/shared';
+import type { CommentSeverity, DiffSide, SseEvent, TaskTraceEntry } from '@deepviewer/shared';
+
+const MAX_CLIENT_TRACES = 80;
+const MAX_CLIENT_REASONING = 2_400;
 
 export interface RunningTask {
   taskId?: string;
@@ -8,6 +11,10 @@ export interface RunningTask {
   total: number;
   startedAt?: number;
   lastToolCall?: string;
+  traces?: TaskTraceEntry[];
+  latestReasoning?: string;
+  reasoningByFile?: Record<string, string>;
+  latestMessageByFile?: Record<string, string>;
   abortController: AbortController;
 }
 
@@ -54,7 +61,7 @@ interface WorkbenchState {
   setRunningTask: (kind: keyof WorkbenchState['runningTasks'], task: RunningTask | null) => void;
   updateRunningTask: (
     kind: keyof WorkbenchState['runningTasks'],
-    patch: Partial<RunningTask>,
+    patch: Partial<RunningTask> | ((prev: RunningTask) => Partial<RunningTask>),
   ) => void;
 }
 
@@ -129,11 +136,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set) => ({
     set((s) => {
       const existing = s.runningTasks[kind];
       if (!existing) return s;
-      return { runningTasks: { ...s.runningTasks, [kind]: { ...existing, ...patch } } };
+      const nextPatch = typeof patch === 'function' ? patch(existing) : patch;
+      return { runningTasks: { ...s.runningTasks, [kind]: { ...existing, ...nextPatch } } };
     }),
 }));
 
-/** 从 SSE 事件更新运行任务状态的工具函数 */
+/** 从 SSE 事件更新运行任务状态的工具函数（含轨迹时间线与实时思考流） */
 export function applyTaskEvent(
   kind: keyof WorkbenchState['runningTasks'],
   event: SseEvent,
@@ -149,14 +157,63 @@ export function applyTaskEvent(
       message: '任务已启动...',
       current: 0,
       total: 0,
+      traces: [],
+      latestReasoning: '',
+      reasoningByFile: {},
+      latestMessageByFile: {},
       abortController,
     });
   } else if (event.type === 'progress') {
-    store.updateRunningTask(kind, {
-      message: event.message,
-      ...(event.total > 0 ? { current: event.current, total: event.total } : {}),
+    store.updateRunningTask(kind, (prev) => {
+      const next: Partial<RunningTask> = {
+        message: event.message,
+        ...(event.total > 0 ? { current: event.current, total: event.total } : {}),
+      };
+      if (event.filePaths && event.filePaths.length > 0) {
+        const byFile = { ...(prev.latestMessageByFile ?? {}) };
+        for (const fp of event.filePaths) byFile[fp] = event.message;
+        next.latestMessageByFile = byFile;
+      }
+      if (event.stage !== 'llm_heartbeat' && event.message) {
+        const prevTraces = prev.traces ?? [];
+        const entry: TaskTraceEntry = {
+          kind: event.stage === 'llm_step' ? 'step' : 'info',
+          label: event.message,
+          ...(event.filePaths ? { filePaths: event.filePaths } : {}),
+          at: Date.now(),
+        };
+        next.traces = [...prevTraces, entry].slice(-MAX_CLIENT_TRACES);
+      }
+      return next;
     });
   } else if (event.type === 'tool_call') {
-    store.updateRunningTask(kind, { lastToolCall: event.summary || event.tool });
+    const label = event.summary || event.tool;
+    store.updateRunningTask(kind, (prev) => ({
+      lastToolCall: label,
+      traces: [
+        ...(prev.traces ?? []),
+        {
+          kind: 'tool' as const,
+          label,
+          tool: event.tool,
+          ...(event.filePaths ? { filePaths: event.filePaths } : {}),
+          at: Date.now(),
+        },
+      ].slice(-MAX_CLIENT_TRACES),
+    }));
+  } else if (event.type === 'reasoning_delta') {
+    store.updateRunningTask(kind, (prev) => {
+      const baseGlobal = event.reset ? '' : (prev.latestReasoning ?? '');
+      const latestReasoning = `${baseGlobal}${event.delta}`.slice(-MAX_CLIENT_REASONING);
+      let reasoningByFile = prev.reasoningByFile;
+      if (event.filePaths && event.filePaths.length > 0) {
+        reasoningByFile = { ...(prev.reasoningByFile ?? {}) };
+        for (const fp of event.filePaths) {
+          const base = event.reset ? '' : (reasoningByFile[fp] ?? '');
+          reasoningByFile[fp] = `${base}${event.delta}`.slice(-MAX_CLIENT_REASONING);
+        }
+      }
+      return { latestReasoning, ...(reasoningByFile ? { reasoningByFile } : {}) };
+    });
   }
 }

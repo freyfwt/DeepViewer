@@ -251,6 +251,7 @@ export function createAnthropicClient(): LlmClient {
                 opts.onDelta?.(parsed.delta.text);
                 opts.onActivity?.(content.length, 'content');
               } else if (parsed.delta?.type === 'thinking_delta') {
+                if (parsed.delta.thinking) opts.onReasoningDelta?.(parsed.delta.thinking);
                 opts.onActivity?.(content.length, 'reasoning');
               } else if (parsed.delta?.type === 'input_json_delta') {
                 const partial = (parsed.delta as unknown as { partial_json?: string }).partial_json ?? '';

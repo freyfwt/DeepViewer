@@ -61,6 +61,15 @@ export type FileExplanation = z.infer<typeof FileExplanationSchema>;
 export const FileReviewStatusSchema = z.enum(['pending', 'running', 'completed', 'failed']);
 export type FileReviewStatus = z.infer<typeof FileReviewStatusSchema>;
 
+/** 检视完成后落库的查证过程摘要（供卡片内折叠回看） */
+export const FileReviewTraceSchema = z.object({
+  steps: z.number().int().nonnegative(),
+  durationMs: z.number().int().nonnegative(),
+  toolCalls: z.array(z.string()),
+  thinkingPreview: z.string().optional(),
+});
+export type FileReviewTrace = z.infer<typeof FileReviewTraceSchema>;
+
 export const FileReviewSchema = z.object({
   id: z.string(),
   prId: z.string(),
@@ -72,6 +81,7 @@ export const FileReviewSchema = z.object({
   commentCount: z.number().int(),
   model: z.string().nullable(),
   errorMessage: z.string().nullable(),
+  trace: FileReviewTraceSchema.nullable().optional(),
   updatedAt: z.string(),
 });
 export type FileReview = z.infer<typeof FileReviewSchema>;

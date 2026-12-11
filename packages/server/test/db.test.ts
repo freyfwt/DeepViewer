@@ -587,6 +587,12 @@ describe('prs.repo + comments + explanations', () => {
       status: 'completed',
       commentCount: 0,
       model: 'glm-5.3-flash',
+      trace: {
+        steps: 3,
+        durationMs: 24500,
+        toolCalls: ['读取 src/ok.ts:1-80', '搜索 "helper"'],
+        thinkingPreview: '核查完成，无实质问题',
+      },
     });
     fileReviewsRepo.upsertFileReview({
       prId: cleanPr.id,
@@ -597,6 +603,12 @@ describe('prs.repo + comments + explanations', () => {
       status: 'completed',
       commentCount: 0,
       model: 'glm-5.3-flash',
+      trace: {
+        steps: 3,
+        durationMs: 24500,
+        toolCalls: ['读取 src/ok.ts:1-80', '搜索 "helper"'],
+        thinkingPreview: '核查完成，无实质问题',
+      },
     });
 
     // 即使 0 条意见，也应出现在已分析 PR 列表且 hasReview=true

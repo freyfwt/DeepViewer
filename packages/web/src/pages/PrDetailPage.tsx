@@ -23,6 +23,7 @@ import type {
   ReviewComment,
   RemotePrComment,
   CommentSeverity,
+  TaskTraceEntry,
 } from '@deepviewer/shared';
 import { api, apiDelete, apiPost, cancelTask, consumeSseGet, consumeSsePost } from '../lib/api.js';
 import { qk } from '../lib/query-keys.js';
@@ -30,9 +31,11 @@ import {
   useWorkbenchStore,
   applyTaskEvent,
   type DraftLineSelection,
+  type RunningTask,
 } from '../stores/workbench.store.js';
 import { DiffViewer } from '../components/diff/DiffViewer.js';
 import { FileCardsColumn } from '../components/cards/FileCardsColumn.js';
+import { TaskTraceDrawer } from '../components/cards/ReviewTracePanel.js';
 import { CommentDiscussionDrawer } from '../components/drawer/CommentDiscussionDrawer.js';
 import { ReviewSummaryModal } from '../components/modals/ReviewSummaryModal.js';
 import { PublishReviewModal } from '../components/modals/PublishReviewModal.js';
@@ -336,6 +339,9 @@ export function PrDetailPage() {
         total: number;
         startedAt?: number;
         lastToolCall?: string;
+        traces?: TaskTraceEntry[];
+        latestReasoning?: string;
+        reasoningByFile?: Record<string, string>;
       }>
     >(`/api/prs/${repoId}/${prNumber}/tasks`)
       .then((activeTasks) => {
@@ -354,6 +360,9 @@ export function PrDetailPage() {
             total: t.total,
             startedAt: t.startedAt,
             lastToolCall: t.lastToolCall,
+            traces: t.traces ?? [],
+            latestReasoning: t.latestReasoning ?? '',
+            reasoningByFile: t.reasoningByFile ?? {},
             abortController: controller,
           });
 
@@ -887,9 +896,10 @@ function RunningTaskBanner({
   onCancel,
 }: {
   label: string;
-  running: { message: string; current: number; total: number; startedAt?: number; lastToolCall?: string };
+  running: RunningTask;
   onCancel: () => void;
 }) {
+  const [traceOpen, setTraceOpen] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(() =>
     running.startedAt ? Math.max(0, Math.floor((Date.now() - running.startedAt) / 1000)) : 0,
   );
@@ -903,28 +913,39 @@ function RunningTaskBanner({
 
   const elapsedLabel =
     elapsedSec >= 60 ? `${Math.floor(elapsedSec / 60)}m${elapsedSec % 60}s` : `${elapsedSec}s`;
+  const traceCount = running.traces?.length ?? 0;
 
   return (
-    <div className="flex items-center gap-2.5">
-      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#8db2ff]" />
-      <span className="shrink-0 rounded bg-[#1f2b45] px-1.5 py-0.5 text-[11px] font-medium text-[#8db2ff]">
-        {label}
-      </span>
-      <span className="mono shrink-0 text-[11px] text-slate-500">{elapsedLabel}</span>
-      <span className="min-w-0 truncate text-slate-300">
-        {running.total > 0 ? `${running.message} (${running.current}/${running.total})` : running.message}
-      </span>
-      {running.lastToolCall && (
-        <span className="mono min-w-0 max-w-[42%] truncate text-[11px] text-slate-500">
-          🔍 {running.lastToolCall}
+    <div>
+      <div className="flex items-center gap-2.5">
+        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#8db2ff]" />
+        <span className="shrink-0 rounded bg-[#1f2b45] px-1.5 py-0.5 text-[11px] font-medium text-[#8db2ff]">
+          {label}
         </span>
-      )}
-      <button
-        onClick={onCancel}
-        className="ml-auto flex shrink-0 items-center gap-1 rounded px-2 py-0.5 text-[11px] text-red-400 hover:bg-red-500/15 hover:text-red-300"
-      >
-        <X className="h-3 w-3" /> 取消
-      </button>
+        <span className="mono shrink-0 text-[11px] text-slate-500">{elapsedLabel}</span>
+        <span className="min-w-0 truncate text-slate-300">
+          {running.total > 0 ? `${running.message} (${running.current}/${running.total})` : running.message}
+        </span>
+        {running.lastToolCall && (
+          <span className="mono min-w-0 max-w-[38%] truncate text-[11px] text-slate-500">
+            🔍 {running.lastToolCall}
+          </span>
+        )}
+        <button
+          onClick={() => setTraceOpen((v) => !v)}
+          className="ml-auto flex shrink-0 items-center gap-1 rounded border border-[#263552] bg-[#162036] px-2 py-0.5 text-[11px] text-slate-300 hover:border-[#3b62d9] hover:text-white"
+        >
+          {traceOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+          过程{traceCount > 0 ? ` (${traceCount})` : ''}
+        </button>
+        <button
+          onClick={onCancel}
+          className="flex shrink-0 items-center gap-1 rounded px-2 py-0.5 text-[11px] text-red-400 hover:bg-red-500/15 hover:text-red-300"
+        >
+          <X className="h-3 w-3" /> 取消
+        </button>
+      </div>
+      {traceOpen && <TaskTraceDrawer running={running} />}
     </div>
   );
 }

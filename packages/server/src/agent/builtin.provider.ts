@@ -1,4 +1,4 @@
-import type { LlmProtocol } from '@deepviewer/shared';
+import type { FileReviewTrace, LlmProtocol } from '@deepviewer/shared';
 import { AppError } from '../errors.js';
 import { createAnthropicClient } from './llm-clients/anthropic.client.js';
 import { createOpenAiClient } from './llm-clients/openai.client.js';
@@ -65,6 +65,49 @@ function previewArgs(argsJson: string): string {
   }
 }
 
+/** 将工具调用参数格式化为人类可读的中文操作摘要（替代原始 JSON 展示） */
+export function formatToolCallSummary(name: string, argsJson: string): string {
+  let args: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(argsJson || '{}') as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      args = parsed as Record<string, unknown>;
+    }
+  } catch {
+    return `${name} ${previewArgs(argsJson)}`;
+  }
+  const str = (key: string) => (typeof args[key] === 'string' ? (args[key] as string).trim() : '');
+  const num = (key: string) => (typeof args[key] === 'number' && Number.isFinite(args[key]) ? (args[key] as number) : null);
+
+  if (name === 'read_file') {
+    const p = str('path');
+    const s = num('startLine');
+    const e = num('endLine');
+    const range = s !== null || e !== null ? `:${s ?? 1}-${e ?? ''}` : '';
+    return p ? `读取 ${p}${range}` : `读取文件 ${previewArgs(argsJson)}`;
+  }
+  if (name === 'search_code') {
+    const q = str('query');
+    const dir = str('path') || str('dir') || str('glob');
+    if (q) return dir ? `搜索 "${q}"（${dir}）` : `搜索 "${q}"`;
+  }
+  if (name === 'git_show_base') {
+    const p = str('path');
+    if (p) return `对比基线 ${p}`;
+  }
+  if (name === 'git_blame') {
+    const p = str('path');
+    const s = num('startLine');
+    const e = num('endLine');
+    const range = s !== null ? `:${s}-${e ?? s}` : '';
+    if (p) return `查看 Blame ${p}${range}`;
+  }
+  if (name === 'list_dir') {
+    return `查看目录 ${str('path') || '.'}`;
+  }
+  return `${name} ${previewArgs(argsJson)}`;
+}
+
 /**
  * 并行执行同一轮的全部只读工具调用（Promise.all），并按顺序返回 tool 消息：
  * - 同一循环内重复的 (name, canonicalArgs) 直接复用缓存结果，避免模型重复读文件；
@@ -76,25 +119,20 @@ async function executeToolCallsParallel(
   cache: Map<string, Promise<string>>,
   signal: AbortSignal,
   onEvent: ((event: AgentInternalEvent) => void | Promise<void>) | undefined,
+  filePaths?: string[],
+  recordedToolCalls?: string[],
 ): Promise<LlmMessage[]> {
   assertNotAborted(signal);
-  if (toolCalls.length === 1) {
-    const call = toolCalls[0]!;
+  for (const call of toolCalls) {
+    const summary = formatToolCallSummary(call.name, call.argumentsJson);
+    if (recordedToolCalls && recordedToolCalls.length < 30) {
+      recordedToolCalls.push(summary);
+    }
     await emit(onEvent, {
       type: 'tool_call',
       tool: call.name,
-      summary: `${call.name} ${previewArgs(call.argumentsJson)}`,
-    });
-  } else {
-    const names = toolCalls
-      .slice(0, 3)
-      .map((c) => `${c.name} ${previewArgs(c.argumentsJson).slice(0, 40)}`)
-      .join(' | ');
-    const suffix = toolCalls.length > 3 ? ` 等 ${toolCalls.length} 项` : '';
-    await emit(onEvent, {
-      type: 'tool_call',
-      tool: 'parallel_tools',
-      summary: `并行 ${toolCalls.length} 项：${names}${suffix}`,
+      summary,
+      ...(filePaths ? { filePaths } : {}),
     });
   }
 
@@ -116,49 +154,16 @@ async function executeToolCallsParallel(
   return results;
 }
 
-const RECENT_FULL_TOOL_ROUNDS = 2;
-const COMPACT_TOOL_RESULT_THRESHOLD = 1_500;
-const COMPACT_HEAD_CHARS = 600;
-const COMPACT_TAIL_CHARS = 300;
-
-function compactOldToolContent(content: string, roundNumber: number): string {
-  if (content.length <= COMPACT_TOOL_RESULT_THRESHOLD) return content;
-  const head = content.slice(0, COMPACT_HEAD_CHARS).trimEnd();
-  const tail = content.slice(-COMPACT_TAIL_CHARS).trimStart();
-  return `${head}\n\n... [已折叠早期第 ${roundNumber} 轮工具输出（原长 ${content.length} 字符，为控制上下文体积仅保留首尾摘录）；如需核实细节可重新调用工具] ...\n\n${tail}`;
-}
-
 /**
- * 构造单轮发送给模型的消息快照（不修改原始 messages）：
- * 1. 滚动折叠更早轮次的超长 tool 结果（仅完整保留最近 2 轮），避免多轮查证后上下文滚雪球；
- * 2. 在已执行 ≥2 轮工具或剩余 ≤2 轮工具时，向本轮最后一条 tool 消息追加进度与收敛提示；
- * 3. 在最后一轮（无工具）明确要求立即基于现有证据输出最终纯 JSON。
+ * 构造单轮发送给模型的消息快照（严格 Append-Only 前缀，绝不篡改历史 tool 消息以最大化命中 Prompt/KV-Cache）：
+ * 1. 在已执行 ≥2 轮工具或剩余 ≤2 轮工具时，在末尾追加一条精简 user 进度与收敛提示；
+ * 2. 在最后一轮（无工具）明确要求立即基于现有证据输出最终纯 JSON。
  */
 export function buildStructuredStepMessages(
   messages: LlmMessage[],
   opts: { step: number; maxToolSteps: number; hasTools: boolean },
 ): LlmMessage[] {
-  // 统计每条消息所属的工具调用轮次（1-based）
-  let totalToolRounds = 0;
-  const roundByMsgIndex = new Map<number, number>();
-  for (let i = 0; i < messages.length; i += 1) {
-    const msg = messages[i]!;
-    if (msg.role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0) {
-      totalToolRounds += 1;
-    } else if (msg.role === 'tool' && totalToolRounds > 0) {
-      roundByMsgIndex.set(i, totalToolRounds);
-    }
-  }
-
-  const compactBeforeRound = totalToolRounds - RECENT_FULL_TOOL_ROUNDS;
-  const stepMessages: LlmMessage[] = messages.map((msg, idx) => {
-    if (msg.role !== 'tool') return msg;
-    const roundNumber = roundByMsgIndex.get(idx);
-    if (roundNumber === undefined || roundNumber > compactBeforeRound) return msg;
-    const compacted = compactOldToolContent(msg.content, roundNumber);
-    return compacted === msg.content ? msg : { ...msg, content: compacted };
-  });
-
+  const stepMessages: LlmMessage[] = [...messages];
   const lastStep = opts.step === opts.maxToolSteps - 1;
   const lastIdx = stepMessages.length - 1;
   const endsWithTool = lastIdx >= 0 && stepMessages[lastIdx]!.role === 'tool';
@@ -189,11 +194,15 @@ export function buildStructuredStepMessages(
 
 /**
  * 所有需要结构化 JSON 输出的任务（pr_summary / file_explanation / pr_review）共用核心循环：
- * 并行只读工具循环 + 工具去重缓存 + 早期结果滚动折叠 + 步数收敛提示 + JSON 提取与修复重试。
+ * 并行只读工具循环 + 工具去重缓存 + Append-Only 前缀缓存 + reasoning_content 回传 + 步数收敛提示 + JSON 修复重试。
  */
 export async function runStructuredAgentLoop<T>(
   opts: StructuredLoopOptions<T>,
-): Promise<{ data: T; usage: { inputTokens: number; outputTokens: number } }> {
+): Promise<{
+  data: T;
+  usage: { inputTokens: number; outputTokens: number };
+  trace: FileReviewTrace;
+}> {
   const { client, provider, schema, executeTool, signal, onEvent } = opts;
   const messages: LlmMessage[] = [
     { role: 'system', content: opts.systemPrompt },
@@ -208,6 +217,9 @@ export async function runStructuredAgentLoop<T>(
   const toolCache = new Map<string, Promise<string>>();
   const startedAt = Date.now();
   const labelPrefix = opts.taskLabel ? `${opts.taskLabel} · ` : '';
+  const recordedToolCalls: string[] = [];
+  let stepsUsed = 0;
+  let latestStepReasoning = '';
 
   assertNotAborted(signal);
   let finalContent: string | null = null;
@@ -215,6 +227,7 @@ export async function runStructuredAgentLoop<T>(
 
   for (let step = 0; step < maxToolSteps; step += 1) {
     assertNotAborted(signal);
+    stepsUsed = step + 1;
     const lastStep = step === maxToolSteps - 1;
     const stepTools = lastStep ? [] : opts.tools;
     const stepMessages = buildStructuredStepMessages(messages, {
@@ -225,12 +238,35 @@ export async function runStructuredAgentLoop<T>(
     if (step > 0 || opts.taskLabel) {
       await emit(onEvent, {
         type: 'progress',
-        stage: 'llm',
-        message: `${labelPrefix}第 ${step + 1} 轮推理中${step > 0 ? `（已耗时 ${formatElapsed(startedAt)}）` : '…'}`,
+        stage: 'llm_step',
+        message: `${labelPrefix}第 ${step + 1}/${maxToolSteps} 轮推理中${step > 0 ? `（已耗时 ${formatElapsed(startedAt)}）` : '…'}`,
+        ...(opts.filePaths ? { filePaths: opts.filePaths } : {}),
       });
     }
     // 全程使用 stream: true 保持长连接活跃；仅静默空闲断连/流读取异常自动重连重试 1 次，单轮总耗时超限不空转重跑
     let lastHeartbeatAt = 0;
+    let reasoningBuf = '';
+    let lastReasoningFlushAt = 0;
+    let reasoningResetPending = true;
+    let currentStepReasoning = '';
+    const flushReasoning = (force = false) => {
+      if (!reasoningBuf) return;
+      const now = Date.now();
+      if (!force && now - lastReasoningFlushAt < 250 && reasoningBuf.length < 120) return;
+      const chunk = reasoningBuf;
+      reasoningBuf = '';
+      lastReasoningFlushAt = now;
+      const reset = reasoningResetPending;
+      reasoningResetPending = false;
+      void emit(onEvent, {
+        type: 'reasoning_delta',
+        delta: chunk,
+        step: step + 1,
+        ...(opts.filePaths ? { filePaths: opts.filePaths } : {}),
+        ...(reset ? { reset: true } : {}),
+      });
+    };
+
     const invokeStep = () =>
       client.complete({
         baseUrl: provider.baseUrl,
@@ -244,6 +280,11 @@ export async function runStructuredAgentLoop<T>(
         maxTokens: provider.maxTokens,
         extraHeaders: provider.extraHeaders,
         signal,
+        onReasoningDelta: (delta) => {
+          currentStepReasoning = `${currentStepReasoning}${delta}`.slice(-1_200);
+          reasoningBuf += delta;
+          flushReasoning(false);
+        },
         onActivity: (chars, channel) => {
           const now = Date.now();
           if (now - lastHeartbeatAt < 2_500) return;
@@ -252,8 +293,9 @@ export async function runStructuredAgentLoop<T>(
           const verb = channel === 'reasoning' ? '思考中' : '生成中';
           void emit(onEvent, {
             type: 'progress',
-            stage: 'llm',
-            message: `${labelPrefix}第 ${step + 1} 轮${verb} · 已接收 ${size} 字符（${formatElapsed(startedAt)}）`,
+            stage: 'llm_heartbeat',
+            message: `${labelPrefix}第 ${step + 1}/${maxToolSteps} 轮${verb} · 已接收 ${size} 字符（${formatElapsed(startedAt)}）`,
+            ...(opts.filePaths ? { filePaths: opts.filePaths } : {}),
           });
         },
       });
@@ -261,6 +303,7 @@ export async function runStructuredAgentLoop<T>(
     let stepResult;
     try {
       stepResult = await invokeStep();
+      flushReasoning(true);
     } catch (err) {
       if (err instanceof LlmStreamTimeoutError && err.retryable && !signal.aborted) {
         console.warn(
@@ -268,14 +311,22 @@ export async function runStructuredAgentLoop<T>(
         );
         await emit(onEvent, {
           type: 'progress',
-          stage: 'llm',
-          message: `${labelPrefix}第 ${step + 1} 轮连接空闲中断，正在自动重连重试…`,
+          stage: 'llm_step',
+          message: `${labelPrefix}第 ${step + 1}/${maxToolSteps} 轮连接空闲中断，正在自动重连重试…`,
+          ...(opts.filePaths ? { filePaths: opts.filePaths } : {}),
         });
         lastHeartbeatAt = 0;
+        reasoningBuf = '';
+        reasoningResetPending = true;
+        currentStepReasoning = '';
         stepResult = await invokeStep();
+        flushReasoning(true);
       } else {
         throw err;
       }
+    }
+    if (currentStepReasoning.trim()) {
+      latestStepReasoning = currentStepReasoning.trim();
     }
     inputTokens += stepResult.usage?.inputTokens ?? 0;
     outputTokens += stepResult.usage?.outputTokens ?? 0;
@@ -284,6 +335,7 @@ export async function runStructuredAgentLoop<T>(
       messages.push({
         role: 'assistant',
         content: stepResult.content,
+        ...(stepResult.reasoningContent ? { reasoningContent: stepResult.reasoningContent } : {}),
         toolCalls: stepResult.toolCalls,
       });
       const toolMessages = await executeToolCallsParallel(
@@ -292,6 +344,8 @@ export async function runStructuredAgentLoop<T>(
         toolCache,
         signal,
         onEvent,
+        opts.filePaths,
+        recordedToolCalls,
       );
       messages.push(...toolMessages);
       continue;
@@ -323,16 +377,10 @@ export async function runStructuredAgentLoop<T>(
         ? '你的上一次回复内容为空。请直接输出符合要求格式的纯 JSON，不要附加任何解释文字。'
         : `你的输出未通过格式校验：${attempt.errorDetail}。请仅输出符合要求格式的纯 JSON，不要附加任何解释文字。`;
 
-    const baseRepairMessages = buildStructuredStepMessages(messages, {
-      step: maxToolSteps - 1,
-      maxToolSteps,
-      hasTools: false,
-    }).filter((m, idx, arr) => !(idx === arr.length - 1 && m.role === 'user' && m.content.includes('工具调用步数已达上限')));
-
     const retryMessages: LlmMessage[] = isEmpty
-      ? [...baseRepairMessages, { role: 'user', content: repairPrompt }]
+      ? [...messages, { role: 'user', content: repairPrompt }]
       : [
-          ...baseRepairMessages,
+          ...messages,
           { role: 'assistant', content: finalContent },
           { role: 'user', content: repairPrompt },
         ];
@@ -368,7 +416,16 @@ export async function runStructuredAgentLoop<T>(
   const finalData: T = attempt.data;
 
   await emit(onEvent, { type: 'usage', inputTokens, outputTokens });
-  return { data: finalData, usage: { inputTokens, outputTokens } };
+  return {
+    data: finalData,
+    usage: { inputTokens, outputTokens },
+    trace: {
+      steps: stepsUsed,
+      durationMs: Math.max(0, Date.now() - startedAt),
+      toolCalls: recordedToolCalls,
+      ...(latestStepReasoning ? { thinkingPreview: latestStepReasoning } : {}),
+    },
+  };
 }
 
 export interface StreamingLoopOptions {
@@ -438,6 +495,7 @@ export async function runStreamingToolLoop(
     messages.push({
       role: 'assistant',
       content: stepResult.content,
+      ...(stepResult.reasoningContent ? { reasoningContent: stepResult.reasoningContent } : {}),
       toolCalls: stepResult.toolCalls,
     });
     const toolMessages = await executeToolCallsParallel(

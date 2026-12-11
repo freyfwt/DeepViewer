@@ -130,6 +130,23 @@ export function deleteFileReview(prId: string, headSha: string, filePath: string
     .run();
 }
 
+/**
+ * 清理因进程强制重启 / 异常中断遗留的孤儿 `running` 检视记录：
+ * - 无 scope 时用于服务启动全库清理；
+ * - 传入 scope 时用于读取 Diff 发现该 PR 已无活跃检视任务时的即时自愈。
+ */
+export function clearStaleRunningFileReviews(scope?: { prId: string; headSha: string }): number {
+  const condition = scope
+    ? and(
+        eq(fileReviews.prId, scope.prId),
+        eq(fileReviews.headSha, scope.headSha),
+        eq(fileReviews.status, 'running'),
+      )
+    : eq(fileReviews.status, 'running');
+  const res = getDb().delete(fileReviews).where(condition).run();
+  return res.changes;
+}
+
 /** PR 同步到新 head_sha 时复用未变化文件的已检视状态（含 0 意见干净文件） */
 export function inheritUnchangedFileReviews(
   prId: string,

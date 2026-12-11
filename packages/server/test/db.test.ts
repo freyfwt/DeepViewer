@@ -644,4 +644,71 @@ describe('prs.repo + comments + explanations', () => {
     expect(nextList.map((r) => r.filePath)).toEqual(['src/ok.ts']);
     expect(nextList[0]!.model).toBe('glm-5.3-flash');
   });
+
+  it('recovers orphaned running file_reviews and file_explanations after crash/restart', async () => {
+    const fileReviewsRepo = await import('../src/db/repositories/file-reviews.repo.js');
+    const sha = 'crash_sha_1';
+    fileReviewsRepo.upsertFileReview({
+      prId,
+      headSha: sha,
+      filePath: 'src/stuck.ts',
+      fileBlobSha: 'b1',
+      fileHunkHash: 'h1',
+      status: 'running',
+    });
+    fileReviewsRepo.upsertFileReview({
+      prId,
+      headSha: sha,
+      filePath: 'src/done.ts',
+      fileBlobSha: 'b2',
+      fileHunkHash: 'h2',
+      status: 'completed',
+      commentCount: 0,
+    });
+
+    const clearedReviews = fileReviewsRepo.clearStaleRunningFileReviews({ prId, headSha: sha });
+    expect(clearedReviews).toBe(1);
+    expect(fileReviewsRepo.getFileReview(prId, sha, 'src/stuck.ts')).toBeNull();
+    expect(fileReviewsRepo.getFileReview(prId, sha, 'src/done.ts')?.status).toBe('completed');
+
+    // 空导读占位 running 行会被删除；已有导读块但重跑中断的 running 行应恢复为 completed
+    explanationsRepo.upsertExplanation({
+      prId,
+      headSha: sha,
+      filePath: 'src/empty-running.ts',
+      fileBlobSha: 'b3',
+      fileHunkHash: 'h3',
+      granularityMode: 'chunk',
+      blocks: [],
+      status: 'running',
+    });
+    explanationsRepo.upsertExplanation({
+      prId,
+      headSha: sha,
+      filePath: 'src/rerun-interrupted.ts',
+      fileBlobSha: 'b4',
+      fileHunkHash: 'h4',
+      granularityMode: 'file',
+      blocks: [
+        {
+          id: 'blk-1',
+          granularity: 'file',
+          side: 'RIGHT',
+          startLine: null,
+          endLine: null,
+          title: '已有导读',
+          content: '做了什么',
+          meaning: '保留旧导读',
+        },
+      ],
+      status: 'running',
+    });
+
+    const recovered = explanationsRepo.recoverStaleRunningExplanations({ prId, headSha: sha });
+    expect(recovered).toBe(2);
+    expect(explanationsRepo.getByFile(prId, sha, 'src/empty-running.ts')).toBeNull();
+    const restored = explanationsRepo.getByFile(prId, sha, 'src/rerun-interrupted.ts');
+    expect(restored?.status).toBe('completed');
+    expect(restored?.blocks).toHaveLength(1);
+  });
 });

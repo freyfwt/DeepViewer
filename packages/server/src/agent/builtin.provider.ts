@@ -116,9 +116,80 @@ async function executeToolCallsParallel(
   return results;
 }
 
+const RECENT_FULL_TOOL_ROUNDS = 2;
+const COMPACT_TOOL_RESULT_THRESHOLD = 1_500;
+const COMPACT_HEAD_CHARS = 600;
+const COMPACT_TAIL_CHARS = 300;
+
+function compactOldToolContent(content: string, roundNumber: number): string {
+  if (content.length <= COMPACT_TOOL_RESULT_THRESHOLD) return content;
+  const head = content.slice(0, COMPACT_HEAD_CHARS).trimEnd();
+  const tail = content.slice(-COMPACT_TAIL_CHARS).trimStart();
+  return `${head}\n\n... [已折叠早期第 ${roundNumber} 轮工具输出（原长 ${content.length} 字符，为控制上下文体积仅保留首尾摘录）；如需核实细节可重新调用工具] ...\n\n${tail}`;
+}
+
+/**
+ * 构造单轮发送给模型的消息快照（不修改原始 messages）：
+ * 1. 滚动折叠更早轮次的超长 tool 结果（仅完整保留最近 2 轮），避免多轮查证后上下文滚雪球；
+ * 2. 在已执行 ≥2 轮工具或剩余 ≤2 轮工具时，向本轮最后一条 tool 消息追加进度与收敛提示；
+ * 3. 在最后一轮（无工具）明确要求立即基于现有证据输出最终纯 JSON。
+ */
+export function buildStructuredStepMessages(
+  messages: LlmMessage[],
+  opts: { step: number; maxToolSteps: number; hasTools: boolean },
+): LlmMessage[] {
+  // 统计每条消息所属的工具调用轮次（1-based）
+  let totalToolRounds = 0;
+  const roundByMsgIndex = new Map<number, number>();
+  for (let i = 0; i < messages.length; i += 1) {
+    const msg = messages[i]!;
+    if (msg.role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0) {
+      totalToolRounds += 1;
+    } else if (msg.role === 'tool' && totalToolRounds > 0) {
+      roundByMsgIndex.set(i, totalToolRounds);
+    }
+  }
+
+  const compactBeforeRound = totalToolRounds - RECENT_FULL_TOOL_ROUNDS;
+  const stepMessages: LlmMessage[] = messages.map((msg, idx) => {
+    if (msg.role !== 'tool') return msg;
+    const roundNumber = roundByMsgIndex.get(idx);
+    if (roundNumber === undefined || roundNumber > compactBeforeRound) return msg;
+    const compacted = compactOldToolContent(msg.content, roundNumber);
+    return compacted === msg.content ? msg : { ...msg, content: compacted };
+  });
+
+  const lastStep = opts.step === opts.maxToolSteps - 1;
+  const lastIdx = stepMessages.length - 1;
+  const endsWithTool = lastIdx >= 0 && stepMessages[lastIdx]!.role === 'tool';
+
+  if (lastStep && endsWithTool) {
+    stepMessages.push({
+      role: 'user',
+      content: '工具调用步数已达上限，请立即基于现有证据精炼收敛并输出最终纯 JSON，不要再调用工具或展开冗长推理。',
+    });
+    return stepMessages;
+  }
+
+  if (opts.hasTools && !lastStep && endsWithTool) {
+    const usedToolRounds = opts.step;
+    const maxToolRounds = Math.max(1, opts.maxToolSteps - 1);
+    const remainingToolRounds = Math.max(0, maxToolRounds - usedToolRounds);
+    if (remainingToolRounds > 0 && (usedToolRounds >= 2 || remainingToolRounds <= 2)) {
+      const nudge =
+        remainingToolRounds === 1
+          ? `[审阅进度提示：已完成 ${usedToolRounds}/${maxToolRounds} 轮工具查证（仅剩最后 1 轮工具调用）。若核心问题与代码证据已基本明确，请直接输出最终 JSON；若确有最后一个关键点待核实，请合并在下一轮一次查清。]`
+          : `[审阅进度提示：已完成 ${usedToolRounds}/${maxToolRounds} 轮工具查证（剩余 ${remainingToolRounds} 轮）。大部分文件在 2–4 轮内即可收敛：若核心问题与代码证据已核实（或确认无实质问题），请立即停止探索并直接输出最终 JSON，避免做边缘发散搜索。]`;
+      stepMessages.push({ role: 'user', content: nudge });
+    }
+  }
+
+  return stepMessages;
+}
+
 /**
  * 所有需要结构化 JSON 输出的任务（pr_summary / file_explanation / pr_review）共用核心循环：
- * 并行只读工具循环 + 工具去重缓存 + JSON Mode + JSON 提取 + 1 次自动修复重试。
+ * 并行只读工具循环 + 工具去重缓存 + 早期结果滚动折叠 + 步数收敛提示 + JSON 提取与修复重试。
  */
 export async function runStructuredAgentLoop<T>(
   opts: StructuredLoopOptions<T>,
@@ -146,13 +217,11 @@ export async function runStructuredAgentLoop<T>(
     assertNotAborted(signal);
     const lastStep = step === maxToolSteps - 1;
     const stepTools = lastStep ? [] : opts.tools;
-    const stepMessages = [...messages];
-    if (lastStep && messages[messages.length - 1]?.role === 'tool') {
-      stepMessages.push({
-        role: 'user',
-        content: '工具调用步数已达上限，请立即基于现有信息输出最终 JSON，不要再调用工具。',
-      });
-    }
+    const stepMessages = buildStructuredStepMessages(messages, {
+      step,
+      maxToolSteps,
+      hasTools,
+    });
     if (step > 0 || opts.taskLabel) {
       await emit(onEvent, {
         type: 'progress',
@@ -160,7 +229,7 @@ export async function runStructuredAgentLoop<T>(
         message: `${labelPrefix}第 ${step + 1} 轮推理中${step > 0 ? `（已耗时 ${formatElapsed(startedAt)}）` : '…'}`,
       });
     }
-    // 全程使用 stream: true 保持长连接活跃；若遇到静默断连/流空闲超时自动重连重试 1 次
+    // 全程使用 stream: true 保持长连接活跃；仅静默空闲断连/流读取异常自动重连重试 1 次，单轮总耗时超限不空转重跑
     let lastHeartbeatAt = 0;
     const invokeStep = () =>
       client.complete({
@@ -193,8 +262,10 @@ export async function runStructuredAgentLoop<T>(
     try {
       stepResult = await invokeStep();
     } catch (err) {
-      if (err instanceof LlmStreamTimeoutError && !signal.aborted) {
-        console.warn(`[DeepViewer] Stream interrupted on step ${step + 1}, retrying once: ${err.message}`);
+      if (err instanceof LlmStreamTimeoutError && err.retryable && !signal.aborted) {
+        console.warn(
+          `[DeepViewer] Stream interrupted on step ${step + 1} (${err.reason}), retrying once: ${err.message}`,
+        );
         await emit(onEvent, {
           type: 'progress',
           stage: 'llm',
@@ -252,10 +323,16 @@ export async function runStructuredAgentLoop<T>(
         ? '你的上一次回复内容为空。请直接输出符合要求格式的纯 JSON，不要附加任何解释文字。'
         : `你的输出未通过格式校验：${attempt.errorDetail}。请仅输出符合要求格式的纯 JSON，不要附加任何解释文字。`;
 
+    const baseRepairMessages = buildStructuredStepMessages(messages, {
+      step: maxToolSteps - 1,
+      maxToolSteps,
+      hasTools: false,
+    }).filter((m, idx, arr) => !(idx === arr.length - 1 && m.role === 'user' && m.content.includes('工具调用步数已达上限')));
+
     const retryMessages: LlmMessage[] = isEmpty
-      ? [...messages, { role: 'user', content: repairPrompt }]
+      ? [...baseRepairMessages, { role: 'user', content: repairPrompt }]
       : [
-          ...messages,
+          ...baseRepairMessages,
           { role: 'assistant', content: finalContent },
           { role: 'user', content: repairPrompt },
         ];

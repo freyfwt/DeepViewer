@@ -11,11 +11,17 @@ import {
   upsertPr,
 } from '../db/repositories/prs.repo.js';
 import { listComments, getDraft } from '../db/repositories/comments.repo.js';
-import { listByPrHead as listExplanations } from '../db/repositories/explanations.repo.js';
-import { listFileReviewsByPrHead } from '../db/repositories/file-reviews.repo.js';
+import {
+  listByPrHead as listExplanations,
+  recoverStaleRunningExplanations,
+} from '../db/repositories/explanations.repo.js';
+import {
+  listFileReviewsByPrHead,
+  clearStaleRunningFileReviews,
+} from '../db/repositories/file-reviews.repo.js';
 import { githubProvider } from '../host/provider-instance.js';
 import { resolveGithubTokenWithFallback } from '../host/github-auth.js';
-import { runSseTask } from '../services/task-registry.js';
+import { runSseTask, taskRegistry } from '../services/task-registry.js';
 import { syncPrWorktree, computeMergeBase } from '../services/pr-sync.service.js';
 import { parseGitDiff } from '../git/diff-parser.js';
 import { requireCacheDir } from '../git/cache-manager.js';
@@ -156,6 +162,13 @@ prsRoutes.get('/api/prs/:repoId/:prNumber/diff', async (c) => {
     ignorePatterns: settings.ignorePatterns,
     nonBusinessPatterns: settings.nonBusinessPatterns,
   });
+  const activeTasks = taskRegistry.listByScope(`${repo.id}:${prNumber}`);
+  if (!activeTasks.some((t) => t.kind === 'review')) {
+    clearStaleRunningFileReviews({ prId: prRow.id, headSha: activeSha });
+  }
+  if (!activeTasks.some((t) => t.kind === 'explain')) {
+    recoverStaleRunningExplanations({ prId: prRow.id, headSha: activeSha });
+  }
   return c.json({
     headSha: activeSha,
     mergeBaseSha,

@@ -5,11 +5,16 @@ export const DEFAULT_HEADERS_TIMEOUT_MS = 60_000;
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 45_000;
 export const DEFAULT_STEP_TIMEOUT_MS = 180_000;
 
-/** 可重试的流式空闲/总耗时超时错误（如代理/TUN 静默断连导致 reader.read() 死等） */
+export type LlmStreamTimeoutReason = 'idle' | 'total' | 'stream_error';
+
+/** 流式空闲/总耗时/读取中断超时错误：仅静默空闲断连与流读取中断可自动重连，单轮总耗时超限不重复空转 */
 export class LlmStreamTimeoutError extends AppError {
-  readonly retryable = true;
-  constructor(message: string) {
+  readonly reason: LlmStreamTimeoutReason;
+  readonly retryable: boolean;
+  constructor(message: string, reason: LlmStreamTimeoutReason = 'idle') {
     super(504, 'LLM_STREAM_TIMEOUT', message);
+    this.reason = reason;
+    this.retryable = reason !== 'total';
   }
 }
 const RETRYABLE_CODES = new Set([
@@ -170,7 +175,7 @@ export async function* iterateSseLines(
     }
     const remainingTotal = deadline - Date.now();
     if (remainingTotal <= 0) {
-      throw new LlmStreamTimeoutError(`模型单轮流式响应超过 ${Math.round(totalMs / 1000)}s 上限`);
+      throw new LlmStreamTimeoutError(`模型单轮流式响应超过 ${Math.round(totalMs / 1000)}s 上限`, 'total');
     }
     const waitMs = Math.min(idleMs, remainingTotal);
     const isTotalCap = remainingTotal <= idleMs;
@@ -187,6 +192,7 @@ export async function* iterateSseLines(
                 isTotalCap
                   ? `模型单轮流式响应超过 ${Math.round(totalMs / 1000)}s 上限`
                   : `模型流式连接超过 ${Math.round(idleMs / 1000)}s 无新数据（可能已静默断连）`,
+                isTotalCap ? 'total' : 'idle',
               ),
             );
           }, waitMs);
@@ -217,7 +223,7 @@ export async function* iterateSseLines(
     if (err instanceof AppError) throw err;
     if (opts.signal?.aborted) throw new AppError(499, 'TASK_ABORTED', '任务已被用户中止');
     const { detail } = extractErrorCause(err);
-    throw new LlmStreamTimeoutError(`模型流式读取中断：${detail}`);
+    throw new LlmStreamTimeoutError(`模型流式读取中断：${detail}`, 'stream_error');
   } finally {
     try {
       reader.releaseLock();

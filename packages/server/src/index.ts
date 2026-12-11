@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import type { Hono } from 'hono';
 import { createApp, createStaticFallback } from './app.js';
 import { closeDb } from './db/client.js';
+import { clearStaleRunningFileReviews } from './db/repositories/file-reviews.repo.js';
+import { recoverStaleRunningExplanations } from './db/repositories/explanations.repo.js';
 import { getAppDataDir, ensureAppDataDir } from './config/paths.js';
 import { taskRegistry } from './services/task-registry.js';
 
@@ -31,6 +33,16 @@ export interface RunningServer {
 export async function startServer(opts: StartServerOptions = {}): Promise<RunningServer> {
   const host = opts.host ?? '127.0.0.1';
   const port = opts.port ?? Number(process.env['PORT'] ?? 3456);
+
+  // 服务重启后内存中已无任何活跃任务，先清理上次强杀/崩溃遗留的孤儿 running 状态
+  const staleReviews = clearStaleRunningFileReviews();
+  const staleExplanations = recoverStaleRunningExplanations();
+  if (staleReviews > 0 || staleExplanations > 0) {
+    console.warn(
+      `[DeepViewer] Recovered stale running rows on startup: file_reviews=${staleReviews}, file_explanations=${staleExplanations}`,
+    );
+  }
+
   const app = createApp({ onShutdown: opts.onShutdownRequest });
 
   // 静态托管（CLI / 生产模式）

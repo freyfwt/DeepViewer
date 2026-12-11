@@ -125,6 +125,42 @@ export function markStatus(
 }
 
 /**
+ * 清理因进程强制重启 / 异常中断遗留的孤儿 `running` 导读记录：
+ * - 若已有历史导读块（重跑途中中断），恢复为 `completed` 避免丢失旧导读；
+ * - 若为空占位记录，直接删除回到未导读状态。
+ */
+export function recoverStaleRunningExplanations(scope?: { prId: string; headSha: string }): number {
+  const condition = scope
+    ? and(
+        eq(fileExplanations.prId, scope.prId),
+        eq(fileExplanations.headSha, scope.headSha),
+        eq(fileExplanations.status, 'running'),
+      )
+    : eq(fileExplanations.status, 'running');
+  const staleRows = getDb()
+    .select()
+    .from(fileExplanations)
+    .where(condition)
+    .all() as ExplanationRow[];
+  if (staleRows.length === 0) return 0;
+
+  const now = new Date().toISOString();
+  for (const row of staleRows) {
+    const hasBlocks = row.blocksJson.trim() !== '[]' && row.blocksJson.trim() !== '';
+    if (hasBlocks) {
+      getDb()
+        .update(fileExplanations)
+        .set({ status: 'completed', errorMessage: null, updatedAt: now })
+        .where(eq(fileExplanations.id, row.id))
+        .run();
+    } else {
+      getDb().delete(fileExplanations).where(eq(fileExplanations.id, row.id)).run();
+    }
+  }
+  return staleRows.length;
+}
+
+/**
  * PR 更新到新 head_sha 时复用未变化文件的导读缓存：
  * 对新 Diff 中每个文件，在同 pr 历史记录中查找
  * file_path + file_blob_sha + file_hunk_hash 完全一致且 status='completed' 的记录，

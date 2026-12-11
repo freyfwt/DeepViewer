@@ -839,4 +839,107 @@ describe('harness optimizations (parallel tools, dedup, context preloader, fallb
     });
     expect(mod.stripSummarySuggestedRevision(raw)).toBe('建议改为 Comment。');
   });
+
+  it('does not retry on total step timeout while still retrying idle timeout', async () => {
+    const { iterateSseLines, LlmStreamTimeoutError } = await import(
+      '../src/agent/llm-clients/http.js'
+    );
+    expect(new LlmStreamTimeoutError('idle', 'idle').retryable).toBe(true);
+    expect(new LlmStreamTimeoutError('stream', 'stream_error').retryable).toBe(true);
+    expect(new LlmStreamTimeoutError('total', 'total').retryable).toBe(false);
+
+    // 持续滴流但超过 totalTimeoutMs，应抛出 reason='total' 且 retryable=false
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const trickleStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        timer = setInterval(() => {
+          try {
+            controller.enqueue(new TextEncoder().encode('data: {"x":1}\n'));
+          } catch {
+            // closed
+          }
+        }, 25);
+      },
+      cancel() {
+        if (timer) clearInterval(timer);
+      },
+    });
+    let caught: unknown;
+    try {
+      for await (const _line of iterateSseLines(trickleStream, {
+        idleTimeoutMs: 200,
+        totalTimeoutMs: 70,
+      })) {
+        // consume
+      }
+    } catch (err) {
+      caught = err;
+    } finally {
+      if (timer) clearInterval(timer);
+    }
+    expect(caught).toBeInstanceOf(LlmStreamTimeoutError);
+    expect((caught as InstanceType<typeof LlmStreamTimeoutError>).reason).toBe('total');
+    expect((caught as InstanceType<typeof LlmStreamTimeoutError>).retryable).toBe(false);
+
+    // 结构化循环遇到 reason='total' 时不得重复空转重试
+    let calls = 0;
+    const client = {
+      async complete() {
+        calls += 1;
+        throw new LlmStreamTimeoutError('模型单轮流式响应超过 180s 上限', 'total');
+      },
+    };
+    await expect(
+      runStructuredAgentLoop({
+        client,
+        provider: providerConfig,
+        systemPrompt: 'sys',
+        userPrompt: 'u',
+        tools: [],
+        executeTool: async () => '',
+        schema: z.object({ ok: z.boolean() }),
+        signal,
+      }),
+    ).rejects.toMatchObject({ code: 'LLM_STREAM_TIMEOUT', retryable: false });
+    expect(calls).toBe(1);
+  });
+
+  it('compacts old bulky tool results and injects step-budget convergence nudge', async () => {
+    const { buildStructuredStepMessages } = await import('../src/agent/builtin.provider.js');
+    const big = `${'A'.repeat(900)}${'M'.repeat(1200)}${'Z'.repeat(500)}`;
+    const messages = [
+      { role: 'system' as const, content: 'sys' },
+      { role: 'user' as const, content: 'review' },
+      { role: 'assistant' as const, content: '', toolCalls: [{ id: 't1', name: 'read_file', argumentsJson: '{}' }] },
+      { role: 'tool' as const, content: big, toolCallId: 't1' },
+      { role: 'assistant' as const, content: '', toolCalls: [{ id: 't2', name: 'read_file', argumentsJson: '{}' }] },
+      { role: 'tool' as const, content: big, toolCallId: 't2' },
+      { role: 'assistant' as const, content: '', toolCalls: [{ id: 't3', name: 'read_file', argumentsJson: '{}' }] },
+      { role: 'tool' as const, content: big, toolCallId: 't3' },
+    ];
+
+    const stepMsgs = buildStructuredStepMessages(messages, {
+      step: 3,
+      maxToolSteps: 10,
+      hasTools: true,
+    });
+    // 第 1 轮（早于最近 2 轮）超长输出被折叠，第 2/3 轮完整保留，且原数组不被修改
+    expect(stepMsgs[3]!.content).toContain('已折叠早期第 1 轮工具输出');
+    expect(stepMsgs[3]!.content.length).toBeLessThan(big.length);
+    expect(stepMsgs[3]!.toolCallId).toBe('t1');
+    expect(messages[3]!.content).toBe(big);
+    expect(stepMsgs[5]!.content).toBe(big);
+    expect(stepMsgs[7]!.content).toBe(big);
+    expect(stepMsgs[8]).toMatchObject({ role: 'user' });
+    expect(stepMsgs[8]!.content).toContain('已完成 3/9 轮工具查证（剩余 6 轮）');
+
+    // 剩余最后 1 轮工具调用时给出更强的收尾提示
+    const penultimate = buildStructuredStepMessages(messages, {
+      step: 8,
+      maxToolSteps: 10,
+      hasTools: true,
+    });
+    expect(penultimate[8]).toMatchObject({ role: 'user' });
+    expect(penultimate[8]!.content).toContain('仅剩最后 1 轮工具调用');
+  });
 });

@@ -43,11 +43,11 @@ importers:
         specifier: ^21.0.2
         version: 21.1.1
       better-sqlite3:
-        specifier: ^11.7.0
-        version: 11.10.0
+        specifier: ^12.11.1
+        version: 12.11.1
       drizzle-orm:
         specifier: ^0.38.2
-        version: 0.38.4(@types/better-sqlite3@7.6.13)(@types/react@19.3.3)(better-sqlite3@11.10.0)(react@19.3.1)
+        version: 0.38.4(@types/better-sqlite3@7.6.13)(@types/react@19.3.3)(better-sqlite3@12.11.1)(react@19.3.1)
       hono:
         specifier: ^4.6.14
         version: 4.13.23
@@ -60,6 +60,9 @@ importers:
       p-limit:
         specifier: ^6.2.0
         version: 6.2.0
+      undici:
+        specifier: ^8.14.1
+        version: 8.14.1
       zod:
         specifier: ^3.24.1
         version: 3.25.76
@@ -1121,8 +1124,9 @@ packages:
   before-after-hook@3.0.2:
     resolution: {integrity: sha512-Nik3Sc0ncrMK4UUdXQmAnRtzmNQTAAXmXIopizwZ1W1t8QmfJj+zL4OA2I7XPTPW5z5TDqv4hRo/JzouDJnX3A==}
 
-  better-sqlite3@11.10.0:
-    resolution: {integrity: sha512-EwhOpyXiOEL/lKzHz9AW1msWFNzGc/z+LzeB3/jnFJpxu+th2yqvzsSWas1v9jgs9+xiXJcD5A8CJxAG2TaghQ==}
+  better-sqlite3@12.11.1:
+    resolution: {integrity: sha512-dq9AtApgg5PGFtBzPFSBl3HZQjHok5gaQCM6zh2Yk0aSmDCs1CbnVI8/HgASQkNKsWFpseIO9beg5xxpYhbIfA==}
+    engines: {node: 20.x || 22.x || 23.x || 24.x || 25.x || 26.x}
 
   bindings@1.5.0:
     resolution: {integrity: sha512-p2q/t/mhvuOj/UeLlV6566GD/guowlr0hHxClI0W9m7MWYkL1F0hLo+0Aexs9HSPCtR1SXQ0TD3MMKrXZajbiQ==}
@@ -1971,6 +1975,10 @@ packages:
 
   undici-types@6.21.0:
     resolution: {integrity: sha512-iwDZqg0QAGrg9Rav5H4n0M64c3mkR59cJ6wQp+7C4nI0gsmExaedaYLNO44eT4AtBBwjbTiGPMlt2Md0T9H9JQ==}
+
+  undici@8.14.1:
+    resolution: {integrity: sha512-mZ8eZekRw1Cv94xAigmXNwZJqvLz8VSt4w61TYkf61twqjTMog818vNzOIbnnuUeyWE5VrKQHG3607WVwRHEGQ==}
+    engines: {node: '>=22.19.0'}
 
   unified@11.0.5:
     resolution: {integrity: sha512-xKvGhPWw3k84Qjh8bI3ZeJjqnyadK+GEFtazSfZv/rKeTkTjOJho6mFqh2SM96iIcZokxiOpg78GazTSg8+KHA==}
@@ -2897,7 +2905,7 @@ snapshots:
 
   before-after-hook@3.0.2: {}
 
-  better-sqlite3@11.10.0:
+  better-sqlite3@12.11.1:
     dependencies:
       bindings: 1.5.0
       prebuild-install: 7.1.3
@@ -2991,11 +2999,11 @@ snapshots:
     dependencies:
       dequal: 2.0.3
 
-  drizzle-orm@0.38.4(@types/better-sqlite3@7.6.13)(@types/react@19.3.3)(better-sqlite3@11.10.0)(react@19.3.1):
+  drizzle-orm@0.38.4(@types/better-sqlite3@7.6.13)(@types/react@19.3.3)(better-sqlite3@12.11.1)(react@19.3.1):
     optionalDependencies:
       '@types/better-sqlite3': 7.6.13
       '@types/react': 19.3.3
-      better-sqlite3: 11.10.0
+      better-sqlite3: 12.11.1
       react: 19.3.1
 
   electron-to-chromium@1.5.501: {}
@@ -3955,6 +3963,8 @@ snapshots:
   typescript@5.9.3: {}
 
   undici-types@6.21.0: {}
+
+  undici@8.14.1: {}
 
   unified@11.0.5:
     dependencies:

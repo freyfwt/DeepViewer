@@ -66,6 +66,7 @@ export function runCommand(
         ...env,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
     });
 
     let stdout = '';

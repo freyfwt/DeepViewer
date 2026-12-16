@@ -8,6 +8,7 @@ import { closeDb } from './db/client.js';
 import { clearStaleRunningFileReviews } from './db/repositories/file-reviews.repo.js';
 import { recoverStaleRunningExplanations } from './db/repositories/explanations.repo.js';
 import { getAppDataDir, ensureAppDataDir } from './config/paths.js';
+import { configureProxyFromEnv } from './config/proxy.js';
 import { taskRegistry } from './services/task-registry.js';
 
 export { getAppDataDir, ensureAppDataDir };
@@ -31,6 +32,7 @@ export interface RunningServer {
  * 既可直接运行（tsx watch src/index.ts），也导出给 @deepviewer/cli 编程调用。
  */
 export async function startServer(opts: StartServerOptions = {}): Promise<RunningServer> {
+  configureProxyFromEnv();
   const host = opts.host ?? '127.0.0.1';
   const port = opts.port ?? Number(process.env['PORT'] ?? 3456);
 

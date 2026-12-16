@@ -67,6 +67,7 @@ async function launchDaemonAndOpen(opts: {
       detached: true,
       stdio: ['ignore', outFd, outFd],
       env: process.env,
+      windowsHide: true,
     });
     child.unref();
     fs.closeSync(outFd);

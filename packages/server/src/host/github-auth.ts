@@ -13,7 +13,7 @@ export function detectGhCliToken(timeoutMs = 5000): Promise<string | null> {
     execFile(
       'gh',
       ['auth', 'token'],
-      { timeout: timeoutMs, encoding: 'utf8' },
+      { timeout: timeoutMs, encoding: 'utf8', windowsHide: true },
       (err, stdout) => {
         if (err) {
           resolve(null);

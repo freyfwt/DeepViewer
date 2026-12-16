@@ -219,6 +219,7 @@ function createWindowsShortcut(shortcutPath: string, vbsPath: string, icoPath: s
   execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script], {
     stdio: 'ignore',
     timeout: 15_000,
+    windowsHide: true,
   });
 }
 

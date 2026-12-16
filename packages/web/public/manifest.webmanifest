@@ -1,7 +1,7 @@
 {
   "name": "DeepViewer",
   "short_name": "DeepViewer",
-  "description": "本地优先的 AI PR 代码理解与检视工作台",
+  "description": "Local-first AI PR code comprehension and review workbench",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0d1017",

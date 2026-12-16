@@ -16,17 +16,36 @@ import { qk } from '../../lib/query-keys.js';
 import type { ActiveContextDiscussion } from '../../stores/workbench.store.js';
 import { Markdown, SEVERITY_META, cn } from '../ui/base.js';
 import { DiscussionStreamBox } from './DiscussionStreamBox.js';
+import { severityLabel, useI18n } from '../../i18n/index.js';
 
 const STARTER_PROMPTS = {
   file_review: [
-    '帮我复核一下这个文件有没有遗漏边界条件或异常处理？',
-    '这个文件的改动有没有可能影响其他模块的调用方？',
-    '为什么认为这段核心改动没有潜在风险？',
+    {
+      en: 'Double-check whether this file misses any edge cases or error handling.',
+      zh: '帮我复核一下这个文件有没有遗漏边界条件或异常处理？',
+    },
+    {
+      en: 'Could changes in this file affect callers in other modules?',
+      zh: '这个文件的改动有没有可能影响其他模块的调用方？',
+    },
+    {
+      en: 'Why are these core changes considered free of potential risks?',
+      zh: '为什么认为这段核心改动没有潜在风险？',
+    },
   ],
   explanation: [
-    '展开讲讲这段改动的核心实现逻辑与设计原因',
-    '这段代码对上下游调用方有哪些影响？',
-    '帮我检查一下这部分逻辑有没有潜在边界风险',
+    {
+      en: 'Walk through the core implementation logic and design rationale of this change.',
+      zh: '展开讲讲这段改动的核心实现逻辑与设计原因',
+    },
+    {
+      en: 'How does this code impact upstream and downstream callers?',
+      zh: '这段代码对上下游调用方有哪些影响？',
+    },
+    {
+      en: 'Check whether this logic has any subtle edge-case risks.',
+      zh: '帮我检查一下这部分逻辑有没有潜在边界风险',
+    },
   ],
 } as const;
 
@@ -48,6 +67,7 @@ export function ContextDiscussionDrawer({
   onClose: () => void;
   onCommentCreated: (comment: ReviewComment) => void;
 }) {
+  const { tr } = useI18n();
   const queryClient = useQueryClient();
   const threadKey = qk.contextThreads(repoId, prNumber, target.targetType, target.targetKey);
   const threadsQuery = useQuery({
@@ -229,7 +249,7 @@ export function ContextDiscussionDrawer({
       void queryClient.invalidateQueries({ queryKey: qk.prDiff(repoId, prNumber) });
       void queryClient.invalidateQueries({ queryKey: qk.prOverview(repoId, prNumber) });
     } catch (err) {
-      setError((err as Error).message || '采纳为检视意见失败');
+      setError((err as Error).message || tr('Failed to create review comment', '采纳为检视意见失败'));
     } finally {
       setAdoptingMsgId(null);
     }
@@ -238,7 +258,9 @@ export function ContextDiscussionDrawer({
   const threads = threadsQuery.data ?? [];
   const hasThreads = threads.length > 0 || streaming !== null;
   const isFileReview = target.targetType === 'file_review';
-  const starters = isFileReview ? STARTER_PROMPTS.file_review : STARTER_PROMPTS.explanation;
+  const starters = (isFileReview ? STARTER_PROMPTS.file_review : STARTER_PROMPTS.explanation).map((p) =>
+    tr(p.en, p.zh),
+  );
 
   const submitMessage = (text: string) => {
     const trimmed = text.trim();
@@ -254,7 +276,7 @@ export function ContextDiscussionDrawer({
         <div className="mb-2 flex items-center justify-between">
           <h3 className="flex items-center gap-1.5 text-sm font-semibold text-slate-200">
             <Sparkles className="h-4 w-4 text-[#8db2ff]" />
-            {isFileReview ? '与 AI 复核此文件' : '围绕导读追问 AI'}
+            {isFileReview ? tr('Re-check file with AI', '与 AI 复核此文件') : tr('Ask AI about walkthrough', '围绕导读追问 AI')}
           </h3>
           <button
             onClick={onClose}
@@ -269,13 +291,17 @@ export function ContextDiscussionDrawer({
             <>
               <p className="flex items-center gap-1.5 text-[13px] font-medium text-emerald-300">
                 <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                AI 检视结论：未发现确凿问题
+                {tr('AI Review Verdict: No concrete issues found', 'AI 检视结论：未发现确凿问题')}
               </p>
               <p className="mono mt-1 truncate text-[11px] text-slate-400">{target.filePath}</p>
               {target.fileReview?.model && (
                 <p className="mt-1 text-[11px] text-slate-500">
-                  检视模型 {target.fileReview.model}
-                  {target.fileReview.trace ? ` · 经过 ${target.fileReview.trace.steps} 轮查证` : ''}
+                  {tr('Model {model}', '检视模型 {model}', { model: target.fileReview.model })}
+                  {target.fileReview.trace
+                    ? tr(' · {steps} verification steps', ' · 经过 {steps} 轮查证', {
+                        steps: target.fileReview.trace.steps,
+                      })
+                    : ''}
                 </p>
               )}
             </>
@@ -283,13 +309,13 @@ export function ContextDiscussionDrawer({
             <>
               <p className="flex items-center gap-1.5 text-[13px] font-medium text-slate-100">
                 <BookOpen className="h-3.5 w-3.5 shrink-0 text-[#8db2ff]" />
-                <span className="truncate">{target.block?.title ?? '代码导读'}</span>
+                <span className="truncate">{target.block?.title ?? tr('Code Walkthrough', '代码导读')}</span>
               </p>
               <p className="mono mt-0.5 text-[11px] text-slate-500">
                 {target.filePath}
                 {target.block?.granularity === 'chunk'
                   ? `:${target.block.startLine}-${target.block.endLine}`
-                  : '（文件级）'}
+                  : tr(' (File-level)', '（文件级）')}
               </p>
               {target.block?.content && (
                 <div className="mt-1.5 max-h-24 overflow-y-auto">
@@ -307,8 +333,14 @@ export function ContextDiscussionDrawer({
           <div className="space-y-3 py-4">
             <p className="text-center text-xs text-slate-500">
               {isFileReview
-                ? '怀疑 AI 漏检了边界条件或跨文件影响？直接追问，AI 会现场查仓核实；如确有问题可一键转为检视意见。'
-                : '对这段导读有疑问，或想深入追问实现原理与上下游影响？直接提问，AI 会现场读取仓库源码作答。'}
+                ? tr(
+                    'Suspect AI missed an edge case or cross-file impact? Ask directly — AI will verify against the repo, and you can convert confirmed issues into review comments in one click.',
+                    '怀疑 AI 漏检了边界条件或跨文件影响？直接追问，AI 会现场查仓核实；如确有问题可一键转为检视意见。',
+                  )
+                : tr(
+                    'Have questions about this walkthrough, implementation details, or caller impact? Ask directly — AI will read the repo source to answer.',
+                    '对这段导读有疑问，或想深入追问实现原理与上下游影响？直接提问，AI 会现场读取仓库源码作答。',
+                  )}
             </p>
             <div className="space-y-1.5">
               {starters.map((prompt) => (
@@ -392,8 +424,14 @@ export function ContextDiscussionDrawer({
             rows={2}
             placeholder={
               isFileReview
-                ? '质疑或追问 AI，如“检查第 120 行的空指针/越界风险”…（Enter 发送）'
-                : '追问实现细节、调用方或潜在风险…（Enter 发送，Shift+Enter 换行）'
+                ? tr(
+                    'Question or probe AI, e.g. "Check line 120 for null/bounds risks"… (Enter to send)',
+                    '质疑或追问 AI，如“检查第 120 行的空指针/越界风险”…（Enter 发送）',
+                  )
+                : tr(
+                    'Ask about implementation details, callers, or risks… (Enter to send, Shift+Enter for newline)',
+                    '追问实现细节、调用方或潜在风险…（Enter 发送，Shift+Enter 换行）',
+                  )
             }
             className="min-w-0 flex-1 resize-none rounded-md border border-[#2a3247] bg-[#0f1420] px-2.5 py-1.5 text-xs text-slate-200 placeholder-slate-600 focus:border-[#3b62d9] focus:outline-none"
           />
@@ -403,7 +441,7 @@ export function ContextDiscussionDrawer({
               onClick={stopGeneration}
               className="flex shrink-0 items-center gap-1 self-end rounded-md border border-red-500/50 bg-red-500/15 px-3 py-2 text-xs font-medium text-red-300 hover:bg-red-500/25 hover:text-red-200"
             >
-              <Square className="h-3 w-3 fill-current" /> 停止
+              <Square className="h-3 w-3 fill-current" /> {tr('Stop', '停止')}
             </button>
           ) : (
             <button
@@ -411,7 +449,7 @@ export function ContextDiscussionDrawer({
               disabled={send.isPending || !input.trim()}
               className="shrink-0 self-end rounded-md bg-[#3b62d9] px-3 py-2 text-xs font-medium text-white hover:bg-[#4a72ea] disabled:opacity-50"
             >
-              发送
+              {tr('Send', '发送')}
             </button>
           )}
         </div>
@@ -433,6 +471,7 @@ function ContextThreadBubble({
   adopted: boolean;
   onAdopt: (suggestion: SuggestedComment) => void;
 }) {
+  const { lang, tr } = useI18n();
   const [traceOpen, setTraceOpen] = useState(false);
   const isUser = msg.role === 'user';
   const sevMeta = msg.suggestedComment ? SEVERITY_META[msg.suggestedComment.severity] : null;
@@ -451,7 +490,9 @@ function ContextThreadBubble({
             className="flex items-center gap-1 text-[11px] text-slate-500 hover:text-slate-300"
           >
             <ChevronDown className={cn('h-3 w-3 transition-transform', !traceOpen && '-rotate-90')} />
-            查仓轨迹（{msg.toolTraces.length} 次工具调用）
+            {tr('Repo inspection trace ({n} tool calls)', '查仓轨迹（{n} 次工具调用）', {
+              n: msg.toolTraces.length,
+            })}
           </button>
           {traceOpen && (
             <div className="mono mt-1 space-y-0.5 rounded bg-[#0f1420] p-2 text-[11px] text-slate-500">
@@ -474,10 +515,12 @@ function ContextThreadBubble({
       {msg.suggestedComment && (
         <div className="mt-2.5 rounded-md border border-[#3b62d9]/40 bg-[#10182b] p-2.5">
           <div className="mb-1.5 flex items-center justify-between gap-2">
-            <span className="text-[11px] font-medium text-[#8db2ff]">讨论发现的新检视意见</span>
+            <span className="text-[11px] font-medium text-[#8db2ff]">
+              {tr('New Review Comment from Discussion', '讨论发现的新检视意见')}
+            </span>
             {sevMeta && (
               <span className={cn('rounded px-1.5 py-0.5 text-[10px] font-medium', sevMeta.className)}>
-                {sevMeta.label}
+                {severityLabel(msg.suggestedComment.severity, lang)}
               </span>
             )}
           </div>
@@ -486,7 +529,7 @@ function ContextThreadBubble({
             {filePath}
             {msg.suggestedComment.startLine !== null
               ? `:${msg.suggestedComment.startLine}${msg.suggestedComment.endLine && msg.suggestedComment.endLine !== msg.suggestedComment.startLine ? `-${msg.suggestedComment.endLine}` : ''}`
-              : '（文件级）'}
+              : tr(' (File-level)', '（文件级）')}
           </p>
           {msg.suggestedComment.body && (
             <div className="mt-1.5 max-h-40 overflow-y-auto rounded bg-[#0c111f] px-2.5 py-2">
@@ -505,13 +548,13 @@ function ContextThreadBubble({
           >
             {adopted ? (
               <>
-                <Check className="h-3.5 w-3.5" /> 已加入检视意见栏
+                <Check className="h-3.5 w-3.5" /> {tr('Added to review comments', '已加入检视意见栏')}
               </>
             ) : adopting ? (
-              '正在创建...'
+              tr('Creating...', '正在创建...')
             ) : (
               <>
-                <PlusCircle className="h-3.5 w-3.5" /> 一键采纳为检视意见
+                <PlusCircle className="h-3.5 w-3.5" /> {tr('Create review comment', '一键采纳为检视意见')}
               </>
             )}
           </button>

@@ -7,6 +7,7 @@ import { createToolExecutor, describeLegalLines } from '../tools.js';
 import { buildExpandedFileContext, buildRepoTreeSummary } from '../context-builder.js';
 import { PrReviewOutputSchema } from '../registry.js';
 import { validateAndClampAnchor } from '../../git/line-validator.js';
+import { buildLanguagePolicyBlock, composeSystemPrompt, resolveAiLanguages } from '../prompt-composer.js';
 
 const BATCH_DIFF_BUDGET = 26_000;
 const BATCH_MAX_FILES = 6;
@@ -87,31 +88,38 @@ export async function runPrReviewTask(
 ): Promise<void> {
   const { ctx, targetFiles, remoteComments, customPrompt } = input;
   if (targetFiles.length === 0) return;
+  const uiLang = ctx.uiLang ?? 'en';
+  const isZh = uiLang === 'zh';
+  const aiLanguages = resolveAiLanguages(ctx);
 
   const repoTree = buildRepoTreeSummary(ctx.worktreeDir, 50);
-  const system = `${customPrompt}
-
-高信噪比评审纪律：
-- 仅报告具备明确代码因果证据的真实缺陷（逻辑 Bug、回归、安全漏洞、契约/类型破坏、并发或资源泄漏、缺失错误处理）；
-- 忽略纯格式/命名风格偏好；不要发表缺乏明确触发条件的“万一/可能”猜测；
-- 每个独立问题只发 1 条精炼评论；若使用 \`\`\`suggestion 块，仅放最小可替换代码，不要在块内写注释废话；
-- 下方已预加载本批文件周边上下文：若已足够定性请直接一步输出 JSON；如需跨文件核查调用方/定义，请在一轮内并行调用多个只读工具。
-
-输出 JSON Schema（仅输出纯 JSON）：
+  const system = composeSystemPrompt({
+    roleAndRules: customPrompt,
+    languagePolicy: buildLanguagePolicyBlock({
+      taskKind: 'pr_review',
+      aiLanguages,
+    }),
+    executionPolicy: `High-signal review discipline:
+- Report only real defects backed by concrete code evidence (logic bugs, regressions, security vulnerabilities, contract/type breaks, concurrency or resource leaks, missing error handling).
+- Ignore pure formatting or naming style preferences; avoid speculative "what if" claims without a concrete trigger.
+- Emit at most 1 concise comment per distinct issue; if using a \`\`\`suggestion block, include only the minimal replacement code without explanatory comments inside the block.
+- Surrounding context for this batch is preloaded below: if it is sufficient, output raw JSON directly in one step; if you need cross-file verification of callers or definitions, call read-only tools in parallel within one round.`,
+    outputContract: `Output raw JSON only matching this schema:
 {
   "comments": [
     {
-      "filePath": "string（必须取自本批文件清单）",
+      "filePath": "string (must match a file path from this batch)",
       "side": "RIGHT | LEFT",
       "startLine": 42 | null,
       "endLine": 48 | null,
       "severity": "blocker | bug | suggestion | nitpick | question",
-      "title": "一句话结论",
-      "body": "Markdown 正文：包含问题因果、跨文件证据与最小修改建议"
+      "title": "One-sentence finding",
+      "body": "Markdown body: root cause, cross-file evidence, and minimal fix suggestion"
     }
   ]
 }
-硬性行号要求：startLine/endLine 必须严格取自本批给出的合法行号集合内（R<n> 为 RIGHT 侧，L<n> 为 LEFT 侧），不得跨 Hunk。无问题返回 {"comments": []}。`;
+Strict line number rule: startLine/endLine must fall strictly within the legal line sets listed for this batch (R<n> for RIGHT, L<n> for LEFT) and must not cross diff hunks. Return {"comments": []} if no issues are found.`,
+  });
 
   const remoteCommentText =
     remoteComments.length > 0
@@ -119,10 +127,12 @@ export async function runPrReviewTask(
           .slice(0, 30)
           .map(
             (c) =>
-              `- [${c.author}] ${c.filePath ? `${c.filePath}${c.line ? `:${c.line}` : ''}` : '(PR 顶层)'}: ${c.body.slice(0, 180).replace(/\n/g, ' ')}`,
+              `- [${c.author}] ${c.filePath ? `${c.filePath}${c.line ? `:${c.line}` : ''}` : isZh ? '(PR 顶层)' : '(PR top-level)'}: ${c.body.slice(0, 180).replace(/\n/g, ' ')}`,
           )
           .join('\n')
-      : '（暂无）';
+      : isZh
+        ? '（暂无）'
+        : '(None)';
 
   const batches = batchTargetFiles(targetFiles);
   const totalBatches = batches.length;
@@ -134,7 +144,9 @@ export async function runPrReviewTask(
     stage: 'review',
     current: 0,
     total: totalBatches,
-    message: `启动并发检视：共 ${targetFiles.length} 个文件，分为 ${totalBatches} 批（并发 ${Math.min(REVIEW_BATCH_CONCURRENCY, totalBatches)}）`,
+    message: isZh
+      ? `启动并发检视：共 ${targetFiles.length} 个文件，分为 ${totalBatches} 批（并发 ${Math.min(REVIEW_BATCH_CONCURRENCY, totalBatches)}）`
+      : `Starting concurrent review: ${targetFiles.length} files in ${totalBatches} batches (concurrency ${Math.min(REVIEW_BATCH_CONCURRENCY, totalBatches)})`,
   });
 
   const limit = pLimit(REVIEW_BATCH_CONCURRENCY);
@@ -151,7 +163,8 @@ export async function runPrReviewTask(
         const batchContext = renderBatchContext(ctx.worktreeDir, batch);
         const legalLinesHint = batch.map((f) => `- ${describeLegalLines(f)}`).join('\n');
 
-        const user = `## PR 上下文
+        const user = isZh
+          ? `## PR 上下文
 #${ctx.prMeta.prNumber} ${ctx.prMeta.title}（${ctx.prMeta.headRef} -> ${ctx.prMeta.baseRef}）
 ${repoTree ? `\n## 仓库顶层目录\n${repoTree}\n` : ''}
 ## 本批待审查文件 Diff（第 ${batchIndex + 1}/${totalBatches} 批，共 ${batch.length} 个文件，含合法行号）
@@ -161,6 +174,17 @@ ${batchContext ? `\n## 本地预加载周边上下文（减少重复 read_file�
 ${legalLinesHint}
 
 ## GitHub 上已有的评论（勿重复提出）
+${remoteCommentText}`
+          : `## PR Context
+#${ctx.prMeta.prNumber} ${ctx.prMeta.title} (${ctx.prMeta.headRef} -> ${ctx.prMeta.baseRef})
+${repoTree ? `\n## Top-Level Repository Structure\n${repoTree}\n` : ''}
+## Files to Review in This Batch (Batch ${batchIndex + 1}/${totalBatches}, ${batch.length} files, with legal line numbers)
+${renderBatchDiff(batch)}
+${batchContext ? `\n## Preloaded Local Context (avoids redundant read_file)\n${batchContext}\n` : ''}
+## Legal GitHub Comment Line Sets for This Batch
+${legalLinesHint}
+
+## Existing Comments on GitHub (do not duplicate)
 ${remoteCommentText}`;
 
         const batchFilePaths = batch.map((f) => f.path);
@@ -171,8 +195,14 @@ ${remoteCommentText}`;
           userPrompt: user,
           tools: scopedTools,
           maxSteps,
-          taskLabel: totalBatches > 1 ? `批次 ${batchIndex + 1}/${totalBatches}` : batch[0]!.path.split('/').pop(),
+          taskLabel:
+            totalBatches > 1
+              ? isZh
+                ? `批次 ${batchIndex + 1}/${totalBatches}`
+                : `Batch ${batchIndex + 1}/${totalBatches}`
+              : batch[0]!.path.split('/').pop(),
           filePaths: batchFilePaths,
+          uiLang,
           executeTool: (name, argsJson, sig) => executor.execute(name, argsJson, sig),
           schema: PrReviewOutputSchema,
           signal,
@@ -235,7 +265,9 @@ ${remoteCommentText}`;
           stage: 'review',
           current: completedBatches,
           total: totalBatches,
-          message: `已完成 ${completedBatches}/${totalBatches} 批审查（本批 ${batch.length} 个文件，检出 ${result.data.comments.length} 条）`,
+          message: isZh
+            ? `已完成 ${completedBatches}/${totalBatches} 批审查（本批 ${batch.length} 个文件，检出 ${result.data.comments.length} 条）`
+            : `Completed batch ${completedBatches}/${totalBatches} (${batch.length} files, ${result.data.comments.length} comments found)`,
         });
         await emit({
           type: 'usage',

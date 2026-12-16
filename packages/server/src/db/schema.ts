@@ -67,7 +67,7 @@ export const prSummaries = sqliteTable('pr_summaries', {
     .notNull()
     .references(() => pullRequests.id, { onDelete: 'cascade' }),
   headSha: text('head_sha').notNull(),
-  lang: text('lang').notNull(), // 'zh' | 'en' | 'bilingual'
+  lang: text('lang').notNull(), // 'zh' | 'en'
   motivation: text('motivation').notNull(),
   keyChangesJson: text('key_changes_json').notNull(),
   impact: text('impact').notNull(),

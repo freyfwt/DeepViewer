@@ -1,7 +1,29 @@
 import { z } from 'zod';
 
-export const SummaryLangSchema = z.enum(['zh', 'en', 'bilingual']);
+export const UiLangSchema = z.enum(['en', 'zh']);
+export type UiLang = z.infer<typeof UiLangSchema>;
+
+export const SummaryLangSchema = z.enum(['zh', 'en']);
 export type SummaryLang = z.infer<typeof SummaryLangSchema>;
+
+export const AiOutputLangSchema = z.enum(['en', 'zh']);
+export type AiOutputLang = z.infer<typeof AiOutputLangSchema>;
+
+export const ThinkingLangSchema = z.enum(['en', 'zh', 'auto']);
+export type ThinkingLang = z.infer<typeof ThinkingLangSchema>;
+
+export const AiLanguagesConfigSchema = z.object({
+  thinkingLang: ThinkingLangSchema.default('en'),
+  answerLang: AiOutputLangSchema.default('en'),
+  reviewLang: AiOutputLangSchema.default('en'),
+});
+export type AiLanguagesConfig = z.infer<typeof AiLanguagesConfigSchema>;
+
+export const DEFAULT_AI_LANGUAGES: AiLanguagesConfig = {
+  thinkingLang: 'en',
+  answerLang: 'en',
+  reviewLang: 'en',
+};
 
 export const GithubAuthModeSchema = z.enum(['pat', 'gh_cli', 'none']);
 export type GithubAuthMode = z.infer<typeof GithubAuthModeSchema>;
@@ -15,24 +37,30 @@ export const PromptsConfigSchema = z.object({
 export type PromptsConfig = z.infer<typeof PromptsConfigSchema>;
 
 export const AppSettingsSchema = z.object({
-  cacheDir: z.string().nullable(), // 用户指定的托管 Git 缓存目录，null 表示未配置
+  uiLang: UiLangSchema.default('en'),
+  aiLanguages: AiLanguagesConfigSchema.default(DEFAULT_AI_LANGUAGES),
+  cacheDir: z.string().nullable(), // Managed local Git cache directory; null means unconfigured
   cacheRetentionDays: z.number().int().min(1).max(365).default(14),
   githubAuthMode: GithubAuthModeSchema.default('none'),
-  hasGithubPat: z.boolean().default(false), // 接口只返回布尔值，永不回传明文 PAT
-  defaultSummaryLang: SummaryLangSchema.default('zh'),
+  hasGithubPat: z.boolean().default(false), // Boolean only; plaintext PAT is never returned
+  defaultSummaryLang: SummaryLangSchema.default('en'),
   defaultExplainProviderId: z.string().nullable().default(null),
   defaultReviewProviderId: z.string().nullable().default(null),
-  ignorePatterns: z.array(z.string()), // minimatch glob 列表
-  nonBusinessPatterns: z.array(z.string()), // 判定“非业务代码（测试/文档/配置）”的 glob
+  ignorePatterns: z.array(z.string()), // minimatch glob patterns
+  nonBusinessPatterns: z.array(z.string()), // Glob patterns for non-business files (tests/docs/config)
   prompts: PromptsConfigSchema,
 });
 export type AppSettings = z.infer<typeof AppSettingsSchema>;
 
 export const UpdateSettingsInputSchema = AppSettingsSchema.omit({
   hasGithubPat: true,
+  aiLanguages: true,
+  prompts: true,
 })
   .partial()
   .extend({
-    githubPat: z.string().optional(), // 仅写入时传入；传空字符串 "" 表示清除 PAT
+    aiLanguages: AiLanguagesConfigSchema.partial().optional(),
+    prompts: PromptsConfigSchema.partial().optional(),
+    githubPat: z.string().optional(), // Write-only; pass "" to clear stored PAT
   });
 export type UpdateSettingsInput = z.infer<typeof UpdateSettingsInputSchema>;

@@ -11,7 +11,7 @@ export interface InstallAppOptions {
   nodePath?: string;
   cliEntryPath?: string;
   dataDir?: string;
-  /** 测试环境可设为 true，跳过系统注册命令（lsregister / powershell / update-desktop-database） */
+  /** Set to true in test environments to skip OS registration commands (lsregister / powershell / update-desktop-database) */
   skipSystemHooks?: boolean;
 }
 
@@ -39,7 +39,7 @@ export function resolveAssetsDir(): string {
   for (const c of candidates) {
     if (fs.existsSync(path.join(c, 'icon.png'))) return c;
   }
-  throw new Error(`未找到图标资源目录（已查找：${candidates.join(', ')}）`);
+  throw new Error(`Icon assets directory not found (searched: ${candidates.join(', ')})`);
 }
 
 export function resolveCliEntryPath(): string {
@@ -113,7 +113,7 @@ export PATH="${nodeDir}:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
 LOG_DIR="$HOME/Library/Application Support/DeepViewer"
 mkdir -p "$LOG_DIR"
 if ! "$NODE_BIN" "$CLI_JS" --daemon >> "$LOG_DIR/launcher.log" 2>&1; then
-  osascript -e 'display alert "DeepViewer 启动失败" message "请先确认已在项目目录执行 pnpm build，或查看日志：~/Library/Application Support/DeepViewer/launcher.log" as critical'
+  osascript -e 'display alert "DeepViewer Failed to Start" message "Please make sure you have run pnpm build in the project directory, or check logs: ~/Library/Application Support/DeepViewer/launcher.log" as critical'
   exit 1
 fi
 `;
@@ -164,7 +164,7 @@ function installMacApp(opts: Required<Pick<InstallAppOptions, 'nodePath' | 'cliE
   fs.writeFileSync(path.join(appPath, 'Contents', 'Info.plist'), buildMacInfoPlist(isNative), 'utf8');
 
   if (!opts.skipSystemHooks) {
-    // ad-hoc 签名并刷新 Finder / LaunchServices 图标缓存
+    // Ad-hoc sign and refresh Finder / LaunchServices icon cache
     if (isNative) {
       try {
         execFileSync('codesign', ['--force', '--deep', '--sign', '-', appPath], {
@@ -172,7 +172,7 @@ function installMacApp(opts: Required<Pick<InstallAppOptions, 'nodePath' | 'cliE
           timeout: 10_000,
         });
       } catch {
-        // 非关键步骤，忽略
+        // Non-critical step; ignore
       }
     }
     try {
@@ -184,7 +184,7 @@ function installMacApp(opts: Required<Pick<InstallAppOptions, 'nodePath' | 'cliE
         { stdio: 'ignore', timeout: 5000 },
       );
     } catch {
-      // 非关键步骤，忽略失败
+      // Non-critical step; ignore failure
     }
   }
 
@@ -192,8 +192,8 @@ function installMacApp(opts: Required<Pick<InstallAppOptions, 'nodePath' | 'cliE
     platform: 'darwin',
     installedPaths: [appPath],
     notes: [
-      `已安装至：${appPath}（${isNative ? '原生 WKWebView 窗口模式，约 150KB' : 'Chrome/Edge --app 窗口模式'}）`,
-      '现在可以在「应用程序 / 启动台 / Spotlight」直接搜索打开 DeepViewer，运行时扩展坞会显示 DeepViewer 图标并支持 Cmd+Tab / Cmd+Q。',
+      `Installed to: ${appPath} (${isNative ? 'native WKWebView window mode, ~150KB' : 'Chrome/Edge --app window mode'})`,
+      'You can now launch DeepViewer from Applications, Launchpad, or Spotlight. While running, it appears in the Dock and supports Cmd+Tab / Cmd+Q.',
     ],
   };
 }
@@ -234,7 +234,7 @@ function installWindowsApp(
   const vbsPath = path.join(dataDir, 'launch-deepviewer.vbs');
   fs.copyFileSync(path.join(assetsDir, 'icon.ico'), icoPath);
 
-  // 0 = 隐藏控制台窗口，避免双击图标闪烁 cmd 黑框
+  // 0 = hide console window so double-clicking the shortcut doesn't flash a cmd window
   const vbs = [
     'Set shell = CreateObject("WScript.Shell")',
     `shell.Run """${escapeVbs(opts.nodePath)}"" ""${escapeVbs(opts.cliEntryPath)}"" --daemon", 0, False`,
@@ -267,8 +267,8 @@ function installWindowsApp(
     platform: 'win32',
     installedPaths,
     notes: [
-      ...shortcuts.map((s) => `已创建快捷方式：${s}`),
-      '现在可以直接双击桌面或开始菜单中的 DeepViewer 图标打开独立窗口（无 cmd 黑框）。',
+      ...shortcuts.map((s) => `Created shortcut: ${s}`),
+      'You can now double-click the DeepViewer icon on your Desktop or Start Menu to open a standalone window (without a console flash).',
     ],
   };
 }
@@ -320,8 +320,8 @@ function installLinuxApp(
     platform: 'linux',
     installedPaths: [desktopFile, iconDest],
     notes: [
-      `已安装桌面入口：${desktopFile}`,
-      '现在可以在系统应用启动器中搜索并点击 DeepViewer 打开。',
+      `Installed desktop entry: ${desktopFile}`,
+      'You can now search for and launch DeepViewer from your system application launcher.',
     ],
   };
 }
@@ -331,13 +331,13 @@ export function installDesktopApp(opts: InstallAppOptions = {}): InstallAppResul
   const nodePath = opts.nodePath ?? process.execPath;
   const cliEntryPath = opts.cliEntryPath ?? resolveCliEntryPath();
   if (!fs.existsSync(cliEntryPath)) {
-    throw new Error(`未找到编译产物 ${cliEntryPath}，请先在项目根目录执行 pnpm build`);
+    throw new Error(`Build artifact not found at ${cliEntryPath}. Please run pnpm build in the project root first.`);
   }
   const resolved = { ...opts, platform, nodePath, cliEntryPath };
   if (platform === 'darwin') return installMacApp(resolved);
   if (platform === 'win32') return installWindowsApp(resolved);
   if (platform === 'linux') return installLinuxApp(resolved);
-  throw new Error(`暂不支持当前平台：${platform}`);
+  throw new Error(`Unsupported platform: ${platform}`);
 }
 
 export function uninstallDesktopApp(opts: InstallAppOptions = {}): UninstallAppResult {

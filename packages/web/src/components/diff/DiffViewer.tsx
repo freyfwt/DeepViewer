@@ -7,6 +7,7 @@ import {
   type GapExpansion,
 } from './diff-context.js';
 import { GapExpanderRow } from './DiffContextRows.js';
+import { useI18n } from '../../i18n/index.js';
 
 // ---------- shiki 异步高亮（按需缓存） ----------
 
@@ -173,6 +174,7 @@ export function DiffViewer({
   onRequestFullLines,
   onHasPartialExpansionChange,
 }: DiffViewerProps) {
+  const { tr } = useI18n();
   // 人工划行选择（单击直接单行建评；Shift+点击起止两行选中区间）
   const [pending, setPending] = useState<{ side: DiffSide; line: number } | null>(null);
   const [gapExpansions, setGapExpansions] = useState<Record<number, GapExpansion>>({});
@@ -276,7 +278,12 @@ export function DiffViewer({
     }
     return (
       <div className="rounded-md border border-[#1e2536] bg-[#0f1420] p-4 text-xs text-slate-500">
-        {file.isBinary ? '二进制文件，无法展示 Diff' : '该文件无内容级变更（如纯重命名，可点击右上角「展开全文」查看完整代码）'}
+        {file.isBinary
+          ? tr('Binary file — diff not available', '二进制文件，无法展示 Diff')
+          : tr(
+              'No content changes in this file (e.g. pure rename; click "Full File" in the top-right to view complete code)',
+              '该文件无内容级变更（如纯重命名，可点击右上角「展开全文」查看完整代码）',
+            )}
       </div>
     );
   }
@@ -394,6 +401,7 @@ function ExpandedContextRows({
   lines: DiffLine[];
   layout: 'unified' | 'split';
 }) {
+  const { tr } = useI18n();
   const plainLines = useMemo(() => lines.map((l) => l.content), [lines]);
   const tokens = useHighlightedLines(filePath, cacheKey, plainLines);
 
@@ -404,7 +412,7 @@ function ExpandedContextRows({
           <tr key={`${line.oldLine ?? 'n'}-${line.newLine ?? 'n'}-${idx}`} className="align-top bg-[#0a0e16]">
             <td
               className="w-10 select-none border-r border-[#1e2536] bg-[#0c101a] px-1 text-right text-[11px] text-slate-600/80"
-              title="展开的上下文行"
+              title={tr('Expanded context line', '展开的上下文行')}
             >
               {line.oldLine ?? ''}
             </td>
@@ -413,7 +421,7 @@ function ExpandedContextRows({
             </td>
             <td
               className="w-11 select-none border-l border-r border-[#1e2536] bg-[#0c101a] px-1.5 text-right text-[11px] text-slate-600/80"
-              title="展开的上下文行"
+              title={tr('Expanded context line', '展开的上下文行')}
             >
               {line.newLine ?? ''}
             </td>
@@ -432,13 +440,13 @@ function ExpandedContextRows({
         <tr key={`${line.oldLine ?? 'n'}-${line.newLine ?? 'n'}-${idx}`} className="bg-[#0a0e16]">
           <td
             className="w-10 select-none border-r border-[#1e2536] bg-[#0c101a] px-1 text-right text-[11px] text-slate-600/80"
-            title="展开的上下文行"
+            title={tr('Expanded context line', '展开的上下文行')}
           >
             {line.oldLine ?? ''}
           </td>
           <td
             className="w-10 select-none border-r border-[#1e2536] bg-[#0c101a] px-1 text-right text-[11px] text-slate-600/80"
-            title="展开的上下文行"
+            title={tr('Expanded context line', '展开的上下文行')}
           >
             {line.newLine ?? ''}
           </td>
@@ -465,6 +473,7 @@ interface HunkRowsProps {
 }
 
 function HunkRows({ hunk, layout, file, showHeader, isAnchorActive, onLineClick, onCodeLineClick, pending, remoteByLine }: HunkRowsProps) {
+  const { tr } = useI18n();
   const plainLines = useMemo(() => hunk.lines.map((l) => l.content), [hunk.lines]);
   const tokens = useHighlightedLines(file.path, hunk.hunkHash, plainLines);
 
@@ -513,7 +522,7 @@ function HunkRows({ hunk, layout, file, showHeader, isAnchorActive, onLineClick,
             <td
               onClick={(e) => row.left?.oldLine && onLineClick('LEFT', row.left.oldLine, e.shiftKey)}
               className="w-10 cursor-pointer select-none border-r border-[#1e2536] bg-[#0f1420] px-1 text-right text-[11px] text-slate-600 hover:text-[#8db2ff]"
-              title="单击选行，Shift+单击选区间"
+              title={tr('Click to select line, Shift+Click to select range', '单击选行，Shift+单击选区间')}
             >
               {row.left?.oldLine ?? ''}
             </td>
@@ -526,7 +535,7 @@ function HunkRows({ hunk, layout, file, showHeader, isAnchorActive, onLineClick,
             <td
               onClick={(e) => row.right?.newLine && onLineClick('RIGHT', row.right.newLine, e.shiftKey)}
               className="w-11 cursor-pointer select-none border-l border-r border-[#1e2536] bg-[#0f1420] px-1.5 text-right text-[11px] text-slate-600 hover:text-[#8db2ff]"
-              title="单击选行，Shift+单击选区间"
+              title={tr('Click to select line, Shift+Click to select range', '单击选行，Shift+单击选区间')}
             >
               {row.right?.newLine ?? ''}
             </td>
@@ -604,6 +613,7 @@ function LineRow({
   onCodeLineClick?: (side: DiffSide, lineNo: number) => void;
   remotes?: Array<{ author: string; body: string }>;
 }) {
+  const { tr } = useI18n();
   const rowRef = useRef<HTMLTableRowElement>(null);
   useEffect(() => {
     if (active) {
@@ -625,7 +635,7 @@ function LineRow({
           {line.oldLine ?? ''}
           {line.oldLine !== null && (
             <button
-              title="单击选行建评，Shift+单击选多行区间"
+              title={tr('Click to comment on line, Shift+Click to select range', '单击选行建评，Shift+单击选多行区间')}
               onClick={(e) => onLineClick('LEFT', line.oldLine!, e.shiftKey)}
               className="absolute left-0 top-0 hidden h-full w-full items-center justify-center text-[#8db2ff] hover:bg-[#1b2334] group-hover:flex"
             >
@@ -637,7 +647,7 @@ function LineRow({
           {line.newLine ?? ''}
           {line.newLine !== null && (
             <button
-              title="单击选行建评，Shift+单击选多行区间"
+              title={tr('Click to comment on line, Shift+Click to select range', '单击选行建评，Shift+单击选多行区间')}
               onClick={(e) => onLineClick('RIGHT', line.newLine!, e.shiftKey)}
               className="absolute left-0 top-0 hidden h-full w-full items-center justify-center text-[#8db2ff] hover:bg-[#1b2334] group-hover:flex"
             >
@@ -658,7 +668,9 @@ function LineRow({
           <td colSpan={3} className="bg-[#131a28] px-8 py-1.5 text-[12px] text-slate-500">
             {remotes.map((r, i) => (
               <div key={i} className="flex gap-2">
-                <span className="shrink-0 text-[#8db2ff]">GitHub 已有评论 ({r.author})</span>
+                <span className="shrink-0 text-[#8db2ff]">
+                  {tr('Existing GitHub comment ({author})', 'GitHub 已有评论 ({author})', { author: r.author })}
+                </span>
                 <span className="line-clamp-2 opacity-80">{r.body.slice(0, 160)}</span>
               </div>
             ))}

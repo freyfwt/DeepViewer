@@ -1,6 +1,6 @@
 import path from 'node:path';
 import fs from 'node:fs';
-import type { GitHost } from '@deepviewer/shared';
+import type { GitHost, UiLang } from '@deepviewer/shared';
 import { AppError } from '../errors.js';
 import { runGit, withRepoLock, GitExecError } from './exec.js';
 
@@ -15,6 +15,7 @@ export interface EnsureWorktreeParams {
   baseRef: string;
   token?: string | null;
   signal?: AbortSignal;
+  uiLang?: UiLang;
 }
 
 export type SyncStage = 'clone' | 'fetch' | 'checkout';
@@ -38,7 +39,7 @@ export function requireCacheDir(cacheDir: string | null | undefined): string {
     throw new AppError(
       400,
       'CACHE_DIR_NOT_CONFIGURED',
-      '请先在设置页配置托管 Git 缓存目录',
+      'Please configure the managed Git cache directory in Settings first',
     );
   }
   return cacheDir.trim();
@@ -66,7 +67,8 @@ export async function ensurePrWorktree(
   onProgress?: ProgressFn,
 ): Promise<EnsureWorktreeResult> {
   const cacheDir = requireCacheDir(params.cacheDir);
-  const { host, owner, repo, prNumber, headSha, baseSha, baseRef, token, signal } = params;
+  const { host, owner, repo, prNumber, headSha, baseSha, baseRef, token, signal, uiLang } = params;
+  const isZh = uiLang === 'zh';
 
   const bareDir = getBareRepoDir(cacheDir, host, owner, repo);
   const worktreeDir = getWorktreeDir(cacheDir, host, owner, repo, prNumber);
@@ -84,7 +86,9 @@ export async function ensurePrWorktree(
         stage: 'clone',
         current: 1,
         total: 3,
-        message: `正在克隆仓库 ${owner}/${repo}（partial clone）...`,
+        message: isZh
+          ? `正在克隆仓库 ${owner}/${repo}（partial clone）...`
+          : `Cloning repository ${owner}/${repo} (partial clone)...`,
       });
       await runGit(['clone', '--bare', '--filter=blob:none', repoUrl, bareDir], {
         token,
@@ -98,7 +102,9 @@ export async function ensurePrWorktree(
       stage: 'fetch',
       current: 2,
       total: 3,
-      message: `正在拉取 PR #${prNumber} 分支与基线...`,
+      message: isZh
+        ? `正在拉取 PR #${prNumber} 分支与基线...`
+        : `Fetching PR #${prNumber} head and base...`,
     });
     const headRefspec = `+refs/pull/${prNumber}/head:refs/deepviewer/pr/${prNumber}/head`;
     try {
@@ -131,7 +137,9 @@ export async function ensurePrWorktree(
       stage: 'checkout',
       current: 3,
       total: 3,
-      message: `正在检出工作树到 ${headSha.slice(0, 8)}...`,
+      message: isZh
+        ? `正在检出工作树到 ${headSha.slice(0, 8)}...`
+        : `Checking out worktree at ${headSha.slice(0, 8)}...`,
     });
     await runGit(['-C', bareDir, 'worktree', 'prune'], { signal });
 

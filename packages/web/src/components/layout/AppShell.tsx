@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useLocation, NavLink } from 'react-router-dom';
 import {
@@ -11,13 +11,16 @@ import {
   AlertCircle,
   Power,
   History,
+  Languages,
 } from 'lucide-react';
-import type { AgentProviderConfig, AnalyzedPrItem, WatchedRepo, AppSettings } from '@deepviewer/shared';
-import { api, apiDelete, apiPost } from '../../lib/api.js';
+import type { AgentProviderConfig, AnalyzedPrItem, WatchedRepo, AppSettings, UiLang } from '@deepviewer/shared';
+import { api, apiDelete, apiPost, apiPut } from '../../lib/api.js';
 import { qk } from '../../lib/query-keys.js';
 import { useWorkbenchStore } from '../../stores/workbench.store.js';
+import { useI18n } from '../../i18n/index.js';
 
 export function AppShell({ children }: { children: React.ReactNode }) {
+  const { lang, setLang, tr } = useI18n();
   const navigate = useNavigate();
   const location = useLocation();
   const queryClient = useQueryClient();
@@ -75,22 +78,61 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     },
   });
 
+  const lastSyncedServerLangRef = useRef<UiLang | null>(null);
+  useEffect(() => {
+    const serverLang = settingsQuery.data?.uiLang;
+    if (serverLang && serverLang !== lastSyncedServerLangRef.current) {
+      lastSyncedServerLangRef.current = serverLang;
+      setLang(serverLang);
+    }
+  }, [settingsQuery.data?.uiLang, setLang]);
+
+  const switchLang = useMutation({
+    mutationFn: (nextLang: UiLang) => apiPut<AppSettings>('/api/settings', { uiLang: nextLang }),
+    onSuccess: (updated) => {
+      lastSyncedServerLangRef.current = updated.uiLang;
+      queryClient.setQueryData(qk.settings, updated);
+      void queryClient.invalidateQueries({ queryKey: qk.settings });
+    },
+  });
+
+  const toggleLanguage = () => {
+    const nextLang: UiLang = lang === 'en' ? 'zh' : 'en';
+    lastSyncedServerLangRef.current = nextLang;
+    setLang(nextLang);
+    switchLang.mutate(nextLang);
+  };
+
   const settings = settingsQuery.data;
   const missingSetupItems: string[] = [];
-  if (settings && !settings.cacheDir) missingSetupItems.push('托管缓存目录');
-  if (authQuery.data && !authQuery.data.authenticated) missingSetupItems.push('GitHub 认证');
-  if (providersQuery.data && providersQuery.data.length === 0) missingSetupItems.push('AI 模型');
+  if (settings && !settings.cacheDir) missingSetupItems.push(tr('Managed Cache Directory', '托管缓存目录'));
+  if (authQuery.data && !authQuery.data.authenticated) missingSetupItems.push(tr('GitHub Auth', 'GitHub 认证'));
+  if (providersQuery.data && providersQuery.data.length === 0) missingSetupItems.push(tr('AI Model', 'AI 模型'));
   const needsSetup = missingSetupItems.length > 0;
 
   const shutdownServer = async () => {
-    if (!window.confirm('确定退出 DeepViewer 本地后台服务吗？')) return;
+    if (
+      !window.confirm(
+        tr(
+          'Are you sure you want to stop the local DeepViewer backend service?',
+          '确定退出 DeepViewer 本地后台服务吗？',
+        ),
+      )
+    ) {
+      return;
+    }
     try {
       await apiPost('/api/shutdown', {});
       setServerStopped(true);
       setTimeout(() => window.close(), 300);
     } catch {
-      // 开发模式未挂退出回调时给出提示
-      window.alert('当前为开发模式或服务未启用远程退出，请直接在终端按 Ctrl+C 停止。');
+      // Show a hint in dev mode when remote shutdown hook is not registered
+      window.alert(
+        tr(
+          'Running in development mode or remote shutdown is disabled. Press Ctrl+C in the terminal to stop.',
+          '当前为开发模式或服务未启用远程退出，请直接在终端按 Ctrl+C 停止。',
+        ),
+      );
     }
   };
 
@@ -144,7 +186,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             }
           >
             <History className="h-3.5 w-3.5 text-[#8db2ff]" />
-            <span>已分析 PR</span>
+            <span>{tr('Analyzed PRs', '已分析 PR')}</span>
             {(analyzedQuery.data?.items.length ?? 0) > 0 && (
               <span className="ml-auto rounded bg-[#1f2b45] px-1.5 py-0.5 text-[11px] text-[#8db2ff]">
                 {analyzedQuery.data!.items.length}
@@ -161,7 +203,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           className="mx-3 mb-2 flex items-center gap-1.5 rounded-md border border-[#2a3247] bg-[#161c2a] px-3 py-1.5 text-[13px] text-slate-300 hover:border-[#3d4a6b] hover:text-white"
         >
           <Plus className="h-3.5 w-3.5" />
-          添加关注仓库
+          {tr('Add Watched Repo', '添加关注仓库')}
         </button>
         <div className="min-h-0 flex-1 overflow-y-auto px-2 py-1">
           {(reposQuery.data ?? []).map((repo) => (
@@ -184,7 +226,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 </span>
               </NavLink>
               <button
-                title="移出关注列表"
+                title={tr('Remove from watched list', '移出关注列表')}
                 className="hidden p-1 text-slate-500 hover:text-red-400 group-hover:block"
                 onClick={(e) => {
                   e.stopPropagation();
@@ -197,9 +239,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           ))}
           {reposQuery.data?.length === 0 && (
             <p className="px-3 py-6 text-center text-xs text-slate-500">
-              还没有关注的仓库
+              {tr('No watched repositories yet', '还没有关注的仓库')}
               <br />
-              点击上方按钮添加
+              {tr('Click the button above to add one', '点击上方按钮添加')}
             </p>
           )}
         </div>
@@ -213,26 +255,46 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             }
           >
             <Settings className="h-4 w-4" />
-            设置
+            {tr('Settings', '设置')}
             {needsSetup && (
-              <span title={`待配置：${missingSetupItems.join('、')}`} className="ml-auto flex items-center">
+              <span
+                title={tr('Setup needed: {items}', '待配置：{items}', {
+                  items: missingSetupItems.join(lang === 'zh' ? '、' : ', '),
+                })}
+                className="ml-auto flex items-center"
+              >
                 <AlertCircle className="h-4 w-4 text-orange-400" />
               </span>
             )}
           </NavLink>
           <button
+            type="button"
+            onClick={toggleLanguage}
+            disabled={switchLang.isPending}
+            title={tr('Switch interface language (EN / 中文)', '切换界面语言 (EN / 中文)')}
+            className="flex w-full items-center gap-2 rounded-md px-3 py-1.5 text-[12.5px] text-slate-400 hover:bg-[#161c2a] hover:text-slate-200 disabled:opacity-60"
+          >
+            <Languages className="h-3.5 w-3.5" />
+            <span>{tr('Language', '语言')}</span>
+            <span className="ml-auto flex items-center gap-1 rounded bg-[#161c2a] px-1.5 py-0.5 text-[11px] font-medium">
+              <span className={lang === 'en' ? 'text-[#8db2ff]' : 'text-slate-500'}>EN</span>
+              <span className="text-slate-600">/</span>
+              <span className={lang === 'zh' ? 'text-[#8db2ff]' : 'text-slate-500'}>中文</span>
+            </span>
+          </button>
+          <button
             onClick={() => void shutdownServer()}
             className="flex w-full items-center gap-2 rounded-md px-3 py-1.5 text-[12.5px] text-slate-500 hover:bg-[#161c2a] hover:text-red-400"
           >
             <Power className="h-3.5 w-3.5" />
-            退出后台服务
+            {tr('Stop Backend Service', '退出后台服务')}
           </button>
         </div>
         {!sidebarCollapsed && (
           <div
             role="separator"
             aria-orientation="vertical"
-            title="拖动调整侧栏宽度（双击恢复默认）"
+            title={tr('Drag to resize sidebar (double-click to reset)', '拖动调整侧栏宽度（双击恢复默认）')}
             onMouseDown={startSidebarResize}
             onDoubleClick={() => setSidebarWidth(240)}
             className={`absolute bottom-0 right-0 top-0 w-1.5 cursor-col-resize transition-colors ${
@@ -243,10 +305,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* 全局顶部快捷跳转栏 48px */}
+        {/* Global top quick-jump bar 48px */}
         <header className="flex h-12 shrink-0 items-center gap-3 border-b border-[#1e2536] bg-[#10141d] px-4">
           <button
-            title="折叠/展开侧栏"
+            title={tr('Collapse/expand sidebar', '折叠/展开侧栏')}
             onClick={() => toggleSidebar()}
             className="rounded p-1 text-slate-500 hover:bg-[#1b2334] hover:text-slate-300"
           >
@@ -257,17 +319,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <main className="min-h-0 flex-1 overflow-hidden">{children}</main>
       </div>
 
-      {/* 后台服务已退出提示 */}
+      {/* Backend service stopped overlay */}
       {serverStopped && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0d1017]/95">
           <div className="rounded-lg border border-[#2a3247] bg-[#141926] px-8 py-6 text-center shadow-2xl">
-            <p className="text-[15px] font-medium text-slate-100">DeepViewer 后台服务已退出</p>
-            <p className="mt-2 text-xs text-slate-400">现在可以直接关闭此窗口；下次点击桌面图标即可重新启动。</p>
+            <p className="text-[15px] font-medium text-slate-100">
+              {tr('DeepViewer backend service stopped', 'DeepViewer 后台服务已退出')}
+            </p>
+            <p className="mt-2 text-xs text-slate-400">
+              {tr(
+                'You can safely close this window now; relaunch anytime from the desktop icon.',
+                '现在可以直接关闭此窗口；下次点击桌面图标即可重新启动。',
+              )}
+            </p>
           </div>
         </div>
       )}
 
-      {/* 添加仓库弹窗 */}
+      {/* Add watched repository modal */}
       {addRepoOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60"
@@ -277,7 +346,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             className="w-[420px] rounded-lg border border-[#2a3247] bg-[#141926] p-5 shadow-xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 className="mb-3 text-[15px] font-semibold">添加关注仓库</h3>
+            <h3 className="mb-3 text-[15px] font-semibold">{tr('Add Watched Repository', '添加关注仓库')}</h3>
             <input
               autoFocus
               value={repoInput}
@@ -290,7 +359,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 if (e.key === 'Enter' && repoInput.trim()) addRepo.mutate(repoInput.trim());
                 if (e.key === 'Escape') setAddRepoOpen(false);
               }}
-              placeholder="owner/repo 或 GitHub URL"
+              placeholder={tr('owner/repo or GitHub URL', 'owner/repo 或 GitHub URL')}
               className="w-full rounded-md border border-[#2a3247] bg-[#0f1420] px-3 py-2 text-sm outline-none focus:border-[#4a6dd6]"
             />
             {addError && <p className="mt-2 text-xs text-red-400">{addError}</p>}
@@ -299,14 +368,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 className="rounded-md px-3 py-1.5 text-sm text-slate-400 hover:text-slate-200"
                 onClick={() => setAddRepoOpen(false)}
               >
-                取消
+                {tr('Cancel', '取消')}
               </button>
               <button
                 disabled={!repoInput.trim() || addRepo.isPending}
                 className="rounded-md bg-[#3b62d9] px-3 py-1.5 text-sm text-white hover:bg-[#4a72e8] disabled:opacity-50"
                 onClick={() => addRepo.mutate(repoInput.trim())}
               >
-                {addRepo.isPending ? '添加中...' : '添加'}
+                {addRepo.isPending ? tr('Adding...', '添加中...') : tr('Add', '添加')}
               </button>
             </div>
           </div>
@@ -316,13 +385,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   );
 }
 
-// 小工具：解析当前路径中的 repoId
+// Helper: extract repoId from current pathname
 function repoIdFromPath(pathname: string): string | null {
   const match = pathname.match(/^\/repos\/([^/]+)/);
   return match ? match[1]! : null;
 }
 
 function QuickJumpInput() {
+  const { tr } = useI18n();
   const navigate = useNavigate();
   const [value, setValue] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -356,12 +426,15 @@ function QuickJumpInput() {
           if (e.key === 'Enter') void jump();
           if (e.key === 'Escape') setValue('');
         }}
-        placeholder="输入 GitHub PR URL 或 owner/repo#123 回车直达"
+        placeholder={tr(
+          'Enter GitHub PR URL or owner/repo#123 and press Enter',
+          '输入 GitHub PR URL 或 owner/repo#123 回车直达',
+        )}
         className="w-full rounded-md border border-[#2a3247] bg-[#0f1420] px-3 py-1.5 text-[13px] text-slate-200 outline-none placeholder:text-slate-600 focus:border-[#4a6dd6]"
       />
       {error && <p className="absolute mt-1 text-xs text-red-400">{error}</p>}
       {busy && (
-        <div className="absolute right-2 top-1.5 text-xs text-slate-500">解析中...</div>
+        <div className="absolute right-2 top-1.5 text-xs text-slate-500">{tr('Resolving...', '解析中...')}</div>
       )}
     </div>
   );

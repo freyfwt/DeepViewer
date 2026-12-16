@@ -9,6 +9,7 @@ import {
 } from './ReviewTracePanel.js';
 import { cancelTask } from '../../lib/api.js';
 import { useWorkbenchStore } from '../../stores/workbench.store.js';
+import { formatDateTime, useI18n } from '../../i18n/index.js';
 
 export interface FileCardsColumnProps {
   filePath: string;
@@ -35,6 +36,7 @@ export function FileCardsColumn({
   onDeleteComment,
   onReviewFile,
 }: FileCardsColumnProps) {
+  const { lang, tr } = useI18n();
   const viewFilter = useWorkbenchStore((s) => s.viewFilter);
   const severityFilter = useWorkbenchStore((s) => s.severityFilter);
   const activeAnchor = useWorkbenchStore((s) => s.activeAnchor);
@@ -184,7 +186,7 @@ export function FileCardsColumn({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 font-medium">
               <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-              AI 已检视该文件，未发现确凿问题
+              {tr('AI reviewed this file — no concrete issues found', 'AI 已检视该文件，未发现确凿问题')}
             </span>
             <div className="flex shrink-0 items-center gap-1">
               <button
@@ -199,21 +201,21 @@ export function FileCardsColumn({
                 }
                 className="flex shrink-0 items-center gap-1 rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-300 hover:bg-emerald-500/20 hover:text-white"
               >
-                <MessageSquare className="h-3 w-3" /> 与 AI 讨论
+                <MessageSquare className="h-3 w-3" /> {tr('Discuss with AI', '与 AI 讨论')}
               </button>
               {onReviewFile && (
                 <button
                   onClick={onReviewFile}
                   className="flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-emerald-400/80 hover:bg-emerald-500/15 hover:text-emerald-200"
                 >
-                  <RotateCcw className="h-3 w-3" /> 重检
+                  <RotateCcw className="h-3 w-3" /> {tr('Re-review', '重检')}
                 </button>
               )}
             </div>
           </div>
           <p className="mt-1 text-[11px] text-slate-500">
-            检视于 {new Date(fileReview.updatedAt).toLocaleString()}
-            {fileReview.model ? ` · 模型 ${fileReview.model}` : ''}
+            {tr('Reviewed at {time}', '检视于 {time}', { time: formatDateTime(fileReview.updatedAt, lang) })}
+            {fileReview.model ? tr(' · Model {model}', ' · 模型 {model}', { model: fileReview.model }) : ''}
           </p>
           {fileReview.trace && (
             <CompletedReviewTraceDisclosure trace={fileReview.trace} model={fileReview.model} />
@@ -225,7 +227,7 @@ export function FileCardsColumn({
       )}
       {entries.length === 0 && !reviewClean && fileReview?.status !== 'running' && (
         <div className="rounded-lg border border-dashed border-[#2a3247] px-4 py-6 text-center text-xs text-slate-600">
-          暂无导读 / 检视卡片
+          {tr('No explanation or review cards yet', '暂无导读 / 检视卡片')}
         </div>
       )}
     </div>

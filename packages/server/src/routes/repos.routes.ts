@@ -21,7 +21,7 @@ reposRoutes.post('/api/repos', async (c) => {
   const body = (await c.req.json().catch(() => null)) as { input?: string } | null;
   const ref = parseRepoReference(body?.input ?? '');
   if (!ref) {
-    throw validationError('请输入合法的 owner/repo 或 GitHub 仓库 URL');
+    throw validationError('Please enter a valid owner/repo or GitHub repository URL');
   }
   const meta = await githubProvider.getRepoMeta(ref.owner, ref.repo);
   const repo = addRepo({
@@ -41,7 +41,7 @@ reposRoutes.delete('/api/repos/:id', (c) => {
 
 reposRoutes.get('/api/repos/:id/prs', async (c) => {
   const repo = getRepo(c.req.param('id'));
-  if (!repo) throw notFoundError('仓库不存在');
+  if (!repo) throw notFoundError('Repository not found');
   const state = (c.req.query('state') ?? 'open') as 'open' | 'closed' | 'all';
   const author = c.req.query('author') || undefined;
   const reviewRequested = c.req.query('reviewRequested') === 'true';
@@ -106,7 +106,7 @@ export async function resolvePrRepo(input: string, fallbackRepoId?: string) {
   }
   const ref = parsePrReference(input, fallbackRepo);
   if (!ref) {
-    throw validationError('无法解析 PR 引用，支持 GitHub PR URL / owner/repo#123 / #123');
+    throw validationError('Unable to parse PR reference; supported formats: GitHub PR URL, owner/repo#123, or #123');
   }
   // 若仓库不在关注列表：自动校验并加入
   const { getRepoBySlug } = await import('../db/repositories/repos.repo.js');
@@ -154,6 +154,6 @@ reposRoutes.post('/api/prs/resolve', async (c) => {
     input?: string;
     fallbackRepoId?: string;
   } | null;
-  if (!body?.input) throw validationError('input 不能为空');
+  if (!body?.input) throw validationError('input must not be empty');
   return c.json(await resolvePrRepo(body.input, body.fallbackRepoId));
 });

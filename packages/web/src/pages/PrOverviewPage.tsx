@@ -2,10 +2,18 @@ import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArrowRight, ExternalLink, FileText, RefreshCw, Sparkles } from 'lucide-react';
-import type { PrDetailMeta, PrSummary, RemotePrComment, SummaryLang } from '@deepviewer/shared';
+import type {
+  AppSettings,
+  PrDetailMeta,
+  PrSummary,
+  ReadingOrderItem,
+  RemotePrComment,
+  SummaryLang,
+} from '@deepviewer/shared';
 import { api, cancelTask, consumeSseGet, consumeSsePost } from '../lib/api.js';
 import { qk } from '../lib/query-keys.js';
 import { useWorkbenchStore, applyTaskEvent } from '../stores/workbench.store.js';
+import { useI18n } from '../i18n';
 
 interface OverviewResponse {
   meta: PrDetailMeta;
@@ -18,13 +26,27 @@ export function PrOverviewPage() {
   const { repoId, prNumber } = useParams<{ repoId: string; prNumber: string }>();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const [lang, setLang] = useState<SummaryLang>('zh');
+  const { lang: uiLang, tr } = useI18n();
+  const [summaryLang, setSummaryLang] = useState<SummaryLang>('en');
+  const userPickedLangRef = useRef(false);
   const [syncError, setSyncError] = useState<{ code?: string; message: string } | null>(null);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [summaryError, setSummaryError] = useState<{ code?: string; message: string } | null>(null);
   const setRunningTask = useWorkbenchStore((s) => s.setRunningTask);
   const updateRunningTask = useWorkbenchStore((s) => s.updateRunningTask);
   const abortRef = useRef<AbortController | null>(null);
+
+  const settingsQuery = useQuery({
+    queryKey: qk.settings,
+    queryFn: () => api<AppSettings>('/api/settings'),
+  });
+
+  useEffect(() => {
+    const preferred = settingsQuery.data?.aiLanguages?.answerLang ?? settingsQuery.data?.defaultSummaryLang;
+    if (!userPickedLangRef.current && preferred) {
+      setSummaryLang(preferred);
+    }
+  }, [settingsQuery.data?.aiLanguages?.answerLang, settingsQuery.data?.defaultSummaryLang]);
 
   const overviewQuery = useQuery({
     queryKey: qk.prOverview(repoId ?? '', Number(prNumber)),
@@ -33,8 +55,25 @@ export function PrOverviewPage() {
   });
 
   const meta = overviewQuery.data?.meta;
-  const summary = overviewQuery.data?.summaries?.[lang] ?? null;
+  const summary = overviewQuery.data?.summaries?.[summaryLang] ?? null;
   const summaries = overviewQuery.data?.summaries ?? {};
+
+  const categoryLabel = (category: ReadingOrderItem['category']) => {
+    switch (category) {
+      case 'core':
+        return tr('Core', '核心');
+      case 'adapter':
+        return tr('Adapter', '适配');
+      case 'config':
+        return tr('Config', '配置');
+      case 'test':
+        return tr('Test', '测试');
+      case 'docs':
+        return tr('Docs', '文档');
+      default:
+        return category;
+    }
+  };
 
   // !worktreeReady 时自动触发同步并展示进度
   const syncMutation = useMutation({
@@ -45,7 +84,10 @@ export function PrOverviewPage() {
       abortRef.current = controller;
       let lastMessage = '';
       setRunningTask('sync', {
-        message: '正在从远端检查并同步最新提交...',
+        message: tr(
+          'Checking and syncing latest commits from remote...',
+          '正在从远端检查并同步最新提交...',
+        ),
         current: 0,
         total: 3,
         abortController: controller,
@@ -89,7 +131,7 @@ export function PrOverviewPage() {
       const controller = new AbortController();
       abortRef.current = controller;
       setRunningTask('summary', {
-        message: '准备生成摘要...',
+        message: tr('Preparing to generate summary...', '准备生成摘要...'),
         current: 0,
         total: 0,
         abortController: controller,
@@ -194,17 +236,23 @@ export function PrOverviewPage() {
   const runningSync = useWorkbenchStore((s) => s.runningTasks['sync']);
 
   if (overviewQuery.isLoading) {
-    return <div className="flex h-full items-center justify-center text-sm text-slate-500">加载中...</div>;
+    return (
+      <div className="flex h-full items-center justify-center text-sm text-slate-500">
+        {tr('Loading...', '加载中...')}
+      </div>
+    );
   }
   if (overviewQuery.isError || !meta) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3">
-        <p className="text-sm text-red-400">{(overviewQuery.error as Error)?.message ?? '加载失败'}</p>
+        <p className="text-sm text-red-400">
+          {(overviewQuery.error as Error)?.message ?? tr('Failed to load', '加载失败')}
+        </p>
         <button
           className="rounded-md border border-[#2a3247] px-3 py-1.5 text-sm text-slate-300"
           onClick={() => overviewQuery.refetch()}
         >
-          重试
+          {tr('Retry', '重试')}
         </button>
       </div>
     );
@@ -224,30 +272,38 @@ export function PrOverviewPage() {
               <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-500">
                 <span
                   className={`rounded px-1.5 py-0.5 ${
-                    meta.state === 'open'
-                      ? 'bg-emerald-500/15 text-emerald-400'
-                      : meta.state === 'merged'
-                        ? 'bg-purple-500/15 text-purple-400'
-                        : 'bg-red-500/15 text-red-400'
+                    meta.state === 'open' && meta.isDraft
+                      ? 'bg-slate-500/20 text-slate-300'
+                      : meta.state === 'open'
+                        ? 'bg-emerald-500/15 text-emerald-400'
+                        : meta.state === 'merged'
+                          ? 'bg-purple-500/15 text-purple-400'
+                          : 'bg-red-500/15 text-red-400'
                   }`}
                 >
-                  {meta.state === 'open' ? 'Open' : meta.state === 'merged' ? 'Merged' : 'Closed'}
+                  {meta.state === 'open' && meta.isDraft
+                    ? 'Draft'
+                    : meta.state === 'open'
+                      ? 'Open'
+                      : meta.state === 'merged'
+                        ? 'Merged'
+                        : 'Closed'}
                 </span>
                 <span className="mono">
                   {meta.headRef} → {meta.baseRef}
                 </span>
-                <span>{meta.commitsCount} commits</span>
-                <span>{meta.changedFilesCount} files</span>
+                <span>{tr('{n} commits', '{n} 次提交', { n: meta.commitsCount })}</span>
+                <span>{tr('{n} files', '{n} 个文件', { n: meta.changedFilesCount })}</span>
                 <span className="text-emerald-500">+{meta.additions}</span>
                 <span className="text-red-500">-{meta.deletions}</span>
-                <span>作者 {meta.author}</span>
+                <span>{tr('Author {author}', '作者 {author}', { author: meta.author })}</span>
                 <a
                   href={meta.url}
                   target="_blank"
                   rel="noreferrer"
                   className="flex items-center gap-1 text-[#6ea8fe] hover:underline"
                 >
-                  在 GitHub 打开 <ExternalLink className="h-3 w-3" />
+                  {tr('Open on GitHub', '在 GitHub 打开')} <ExternalLink className="h-3 w-3" />
                 </a>
               </div>
             </div>
@@ -255,7 +311,7 @@ export function PrOverviewPage() {
               onClick={() => navigate(`/repos/${repoId}/pr/${prNumber}/detail`)}
               className="flex shrink-0 items-center gap-2 rounded-lg bg-[#3b62d9] px-4 py-2.5 text-sm font-medium text-white hover:bg-[#4a72e8]"
             >
-              进入详情分析 <ArrowRight className="h-4 w-4" />
+              {tr('Open Workbench', '进入详情分析')} <ArrowRight className="h-4 w-4" />
             </button>
           </div>
 
@@ -265,14 +321,21 @@ export function PrOverviewPage() {
               <div className="flex items-center justify-between rounded-md bg-amber-500/10 px-3 py-2 text-amber-400">
                 <span>
                   {meta.worktreeHeadSha
-                    ? `本地代码为旧提交（${meta.worktreeHeadSha.slice(0, 8)}），远端最新为 ${meta.headSha.slice(0, 8)}`
-                    : '本地代码缓存尚未就绪，需要同步（Clone → Fetch → Checkout）'}
+                    ? tr(
+                        'Local code is on an older commit ({local}), while remote latest is {remote}',
+                        '本地代码为旧提交（{local}），远端最新为 {remote}',
+                        { local: meta.worktreeHeadSha.slice(0, 8), remote: meta.headSha.slice(0, 8) },
+                      )
+                    : tr(
+                        'Local code cache is not ready yet; sync required (Clone → Fetch → Checkout)',
+                        '本地代码缓存尚未就绪，需要同步（Clone → Fetch → Checkout）',
+                      )}
                 </span>
                 <button
                   onClick={() => syncMutation.mutate({ force: true })}
                   className="flex shrink-0 items-center gap-1.5 rounded bg-amber-500/20 px-2.5 py-1 text-amber-300 hover:bg-amber-500/30"
                 >
-                  <RefreshCw className="h-3 w-3" /> 同步到最新提交
+                  <RefreshCw className="h-3 w-3" /> {tr('Sync to Latest Commit', '同步到最新提交')}
                 </button>
               </div>
             )}
@@ -280,12 +343,12 @@ export function PrOverviewPage() {
               <div className="text-slate-400">
                 <div className="flex items-center gap-2">
                   <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                  {runningSync.message || '同步中...'} ({runningSync.current}/{runningSync.total})
+                  {runningSync.message || tr('Syncing...', '同步中...')} ({runningSync.current}/{runningSync.total})
                   <button
                     className="text-red-400 hover:text-red-300"
                     onClick={() => cancelTask(runningSync)}
                   >
-                    取消
+                    {tr('Cancel', '取消')}
                   </button>
                 </div>
                 {runningSync.lastToolCall && (
@@ -296,23 +359,35 @@ export function PrOverviewPage() {
             {meta.worktreeReady && !runningSync && meta.localStatus.hasNewCommits && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-amber-500/10 px-3 py-2 text-amber-400">
                 <span>
-                  本地代码已同步到最新提交（<span className="mono">{meta.headSha.slice(0, 8)}</span>），当前 AI
-                  摘要/分析仍基于旧提交（
-                  <span className="mono">{meta.localStatus.cachedHeadSha?.slice(0, 8)}</span>）
+                  {uiLang === 'zh' ? (
+                    <>
+                      本地代码已同步到最新提交（<span className="mono">{meta.headSha.slice(0, 8)}</span>），当前 AI
+                      摘要/分析仍基于旧提交（
+                      <span className="mono">{meta.localStatus.cachedHeadSha?.slice(0, 8)}</span>）
+                    </>
+                  ) : (
+                    <>
+                      Local code is synced to latest commit (<span className="mono">{meta.headSha.slice(0, 8)}</span>),
+                      while existing AI summary/analysis is based on an older commit (
+                      <span className="mono">{meta.localStatus.cachedHeadSha?.slice(0, 8)}</span>)
+                    </>
+                  )}
                 </span>
                 <div className="flex items-center gap-2">
                   <button
                     disabled={Boolean(runningSummary)}
-                    onClick={() => generateSummary.mutate({ lang, force: true })}
+                    onClick={() => generateSummary.mutate({ lang: summaryLang, force: true })}
                     className="rounded bg-amber-500/25 px-2.5 py-1 text-amber-200 hover:bg-amber-500/35 disabled:opacity-50"
                   >
-                    {runningSummary ? '摘要生成中...' : '按最新代码重新生成摘要'}
+                    {runningSummary
+                      ? tr('Generating summary...', '摘要生成中...')
+                      : tr('Regenerate Summary on Latest Code', '按最新代码重新生成摘要')}
                   </button>
                   <button
                     onClick={() => syncMutation.mutate({ force: true })}
                     className="rounded border border-amber-500/30 px-2 py-1 text-amber-300/90 hover:bg-amber-500/15"
                   >
-                    重新检查远端
+                    {tr('Recheck Remote', '重新检查远端')}
                   </button>
                 </div>
               </div>
@@ -320,13 +395,21 @@ export function PrOverviewPage() {
             {meta.worktreeReady && !runningSync && !meta.localStatus.hasNewCommits && (
               <div className="flex items-center justify-between text-slate-500">
                 <span>
-                  本地代码已就绪（<span className="mono">{meta.worktreeHeadSha?.slice(0, 8)}</span>）
+                  {uiLang === 'zh' ? (
+                    <>
+                      本地代码已就绪（<span className="mono">{meta.worktreeHeadSha?.slice(0, 8)}</span>）
+                    </>
+                  ) : (
+                    <>
+                      Local code ready (<span className="mono">{meta.worktreeHeadSha?.slice(0, 8)}</span>)
+                    </>
+                  )}
                 </span>
                 <button
                   onClick={() => syncMutation.mutate({ force: false })}
                   className="flex items-center gap-1 text-slate-500 hover:text-slate-300"
                 >
-                  <RefreshCw className="h-3 w-3" /> 检查远端新提交
+                  <RefreshCw className="h-3 w-3" /> {tr('Check Remote Updates', '检查远端新提交')}
                 </button>
               </div>
             )}
@@ -337,7 +420,7 @@ export function PrOverviewPage() {
                   onClick={() => setSyncNotice(null)}
                   className="ml-3 text-emerald-300/70 hover:text-emerald-200"
                 >
-                  关闭
+                  {tr('Dismiss', '关闭')}
                 </button>
               </div>
             )}
@@ -349,7 +432,7 @@ export function PrOverviewPage() {
                     to="/settings?tab=cache"
                     className="ml-3 shrink-0 rounded bg-red-500/20 px-2 py-0.5 text-red-200 hover:bg-red-500/30"
                   >
-                    去设置缓存目录 →
+                    {tr('Configure Cache Directory →', '去设置缓存目录 →')}
                   </Link>
                 )}
               </div>
@@ -361,25 +444,25 @@ export function PrOverviewPage() {
         <div className="mt-4 rounded-lg border border-[#1e2536] bg-[#121826] p-5">
           <div className="mb-4 flex items-center justify-between">
             <h2 className="flex items-center gap-2 text-[15px] font-medium text-slate-200">
-              <Sparkles className="h-4 w-4 text-[#8db2ff]" /> AI 概括
+              <Sparkles className="h-4 w-4 text-[#8db2ff]" /> {tr('AI Summary', 'AI 概括')}
             </h2>
             <div className="flex items-center gap-2">
               <div className="flex rounded-md border border-[#2a3247] p-0.5 text-xs">
                 {(
                   [
-                    ['zh', '中文'],
                     ['en', 'English'],
-                    ['bilingual', '双语'],
+                    ['zh', '中文'],
                   ] as Array<[SummaryLang, string]>
                 ).map(([value, label]) => (
                   <button
                     key={value}
                     onClick={() => {
-                      setLang(value);
-                      if (!summaries[value]) generateSummary.mutate({ lang: value, force: false });
+                      userPickedLangRef.current = true;
+                      setSummaryLang(value);
+                      setSummaryError(null);
                     }}
                     className={`rounded px-2 py-1 ${
-                      lang === value ? 'bg-[#263145] text-white' : 'text-slate-400 hover:text-slate-200'
+                      summaryLang === value ? 'bg-[#263145] text-white' : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
                     {label}
@@ -388,12 +471,12 @@ export function PrOverviewPage() {
                 ))}
               </div>
               <button
-                onClick={() => generateSummary.mutate({ lang, force: Boolean(summaries[lang]) })}
+                onClick={() => generateSummary.mutate({ lang: summaryLang, force: Boolean(summaries[summaryLang]) })}
                 disabled={Boolean(runningSummary)}
                 className="flex items-center gap-1 rounded-md border border-[#2a3247] px-2.5 py-1 text-xs text-slate-300 hover:border-[#3d4a6b] disabled:opacity-50"
               >
                 <RefreshCw className={`h-3 w-3 ${runningSummary ? 'animate-spin' : ''}`} />
-                {summaries[lang] ? '重新生成' : '生成摘要'}
+                {summaries[summaryLang] ? tr('Regenerate', '重新生成') : tr('Generate Summary', '生成摘要')}
               </button>
             </div>
           </div>
@@ -406,7 +489,7 @@ export function PrOverviewPage() {
                   to="/settings?tab=providers"
                   className="ml-3 shrink-0 rounded bg-red-500/20 px-2 py-0.5 text-red-200 hover:bg-red-500/30"
                 >
-                  去配置 AI 模型 →
+                  {tr('Configure AI Provider →', '去配置 AI 模型 →')}
                 </Link>
               )}
               {summaryError.code === 'CACHE_DIR_NOT_CONFIGURED' && (
@@ -414,7 +497,7 @@ export function PrOverviewPage() {
                   to="/settings?tab=cache"
                   className="ml-3 shrink-0 rounded bg-red-500/20 px-2 py-0.5 text-red-200 hover:bg-red-500/30"
                 >
-                  去设置缓存目录 →
+                  {tr('Configure Cache Directory →', '去设置缓存目录 →')}
                 </Link>
               )}
             </div>
@@ -429,7 +512,7 @@ export function PrOverviewPage() {
                   className="text-red-400 hover:text-red-300"
                   onClick={() => cancelTask(runningSummary)}
                 >
-                  取消
+                  {tr('Cancel', '取消')}
                 </button>
               </div>
               {runningSummary.lastToolCall && (
@@ -442,13 +525,13 @@ export function PrOverviewPage() {
             <div className="space-y-4 text-sm">
               <section>
                 <h3 className="mb-1 text-xs font-medium uppercase tracking-wide text-slate-500">
-                  PR 动机 · Why
+                  {tr('Motivation · Why', 'PR 动机 · Why')}
                 </h3>
                 <div className="md-body whitespace-pre-wrap text-slate-200">{summary.motivation}</div>
               </section>
               <section>
                 <h3 className="mb-1 text-xs font-medium uppercase tracking-wide text-slate-500">
-                  核心修改点 · What
+                  {tr('Key Changes · What', '核心修改点 · What')}
                 </h3>
                 <ul className="list-disc space-y-1 pl-5 text-slate-200">
                   {summary.keyChanges.map((change, i) => (
@@ -458,7 +541,7 @@ export function PrOverviewPage() {
               </section>
               <section>
                 <h3 className="mb-1 text-xs font-medium uppercase tracking-wide text-slate-500">
-                  影响与风险 · Impact
+                  {tr('Impact & Risks · Impact', '影响与风险 · Impact')}
                 </h3>
                 <div className="md-body whitespace-pre-wrap text-slate-200">{summary.impact}</div>
               </section>
@@ -466,7 +549,10 @@ export function PrOverviewPage() {
           ) : (
             !runningSummary && (
               <p className="py-4 text-center text-sm text-slate-500">
-                该语言尚未生成摘要，点击「生成摘要」让 AI 阅读整个 PR 后总结
+                {tr(
+                  'No summary generated for this language yet. Click "Generate Summary" to let AI analyze the entire PR.',
+                  '该语言尚未生成摘要，点击「生成摘要」让 AI 阅读整个 PR 后总结',
+                )}
               </p>
             )
           )}
@@ -476,7 +562,7 @@ export function PrOverviewPage() {
         {summary && summary.readingOrder.length > 0 && (
           <div className="mt-4 rounded-lg border border-[#1e2536] bg-[#121826] p-5">
             <h2 className="mb-3 flex items-center gap-2 text-[15px] font-medium text-slate-200">
-              <FileText className="h-4 w-4 text-[#8db2ff]" /> 建议阅读顺序
+              <FileText className="h-4 w-4 text-[#8db2ff]" /> {tr('Suggested Reading Order', '建议阅读顺序')}
             </h2>
             <ol className="space-y-1.5">
               {summary.readingOrder.map((item, idx) => {
@@ -500,7 +586,7 @@ export function PrOverviewPage() {
                                 : 'bg-amber-500/15 text-amber-400'
                         }`}
                       >
-                        {item.category}
+                        {categoryLabel(item.category)}
                       </span>
                       <div className="min-w-0">
                         <p className="mono truncate text-[13px] text-slate-200 group-hover:text-white">

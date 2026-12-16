@@ -344,7 +344,7 @@ describe('git/line-validator', () => {
       endLine: 43,
     });
     expect(result.anchorType).toBe('line');
-    expect(result.lineAdjustedNote).toContain('跨 Hunk');
+    expect(result.lineAdjustedNote).toContain('crossed diff hunks');
     expect(result.endLine).toBe(43);
     expect(result.startLine).toBeLessThanOrEqual(43);
     // startLine 必须收束到 endLine 所在 hunk（合法行 42-45）
@@ -373,7 +373,7 @@ describe('git/line-validator', () => {
     });
     expect(result.anchorType).toBe('file');
     expect(result.startLine).toBeNull();
-    expect(result.lineAdjustedNote).toContain('降级为文件级');
+    expect(result.lineAdjustedNote).toContain('downgraded to a file-level comment');
   });
 
   it('switches side when requested side has no legal lines', () => {

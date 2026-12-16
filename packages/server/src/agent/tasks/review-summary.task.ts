@@ -1,6 +1,7 @@
 import type { ReviewComment } from '@deepviewer/shared';
 import type { AgentInternalEvent, AgentTaskInput, LlmMessage, ResolvedProviderConfig } from '../types.js';
 import { runStreamingToolLoop, createLlmClientFor } from '../builtin.provider.js';
+import { buildLanguagePolicyBlock, composeSystemPrompt, resolveAiLanguages } from '../prompt-composer.js';
 
 export type ReviewEventType = 'COMMENT' | 'APPROVE' | 'REQUEST_CHANGES' | 'PENDING_DRAFT';
 
@@ -46,49 +47,56 @@ export async function runReviewSummaryTask(
   emit: (event: AgentInternalEvent) => void | Promise<void>,
 ): Promise<void> {
   const { ctx, selectedComments, customPrompt, eventType, instruction, currentSummary, history } = input;
+  const uiLang = ctx.uiLang ?? 'en';
+  const aiLanguages = resolveAiLanguages(ctx);
   const recommendedEvent = eventType ?? inferRecommendedReviewEvent(selectedComments);
 
   const commentList =
     selectedComments
       .map(
         (c) =>
-          `### ${c.title}\n- 文件：${c.filePath}${c.anchorType === 'line' ? `:${c.startLine}-${c.endLine}` : '（文件级）'}\n- 严重级别：${c.severity}\n${c.body}`,
+          `### ${c.title}\n- File: ${c.filePath}${c.anchorType === 'line' ? `:${c.startLine}-${c.endLine}` : ' (file-level)'}\n- Severity: ${c.severity}\n${c.body}`,
       )
-      .join('\n\n') || '（当前未勾选具体行内意见）';
+      .join('\n\n') || '(No inline comments selected)';
 
-  // 模式 A：与 AI 讨论 / 按要求修订总评或结论
+  // Mode A: discuss / revise the review summary or verdict with AI
   if (instruction && instruction.trim().length > 0) {
-    const system = `你是资深代码评审专家，正在协助审阅者打磨 GitHub Pull Request 的顶层 Review 总评与评审结论（COMMENT / REQUEST_CHANGES / APPROVE）。
-
-回复要求：
-1. 直接、清晰地回应用户的讨论或修改要求。
-2. 若你给出了修改后的总评正文或建议调整 Review 结论，请在回复末尾附带如下标记块（合法 JSON）：
+    const system = composeSystemPrompt({
+      roleAndRules:
+        'You are a senior code review expert helping a reviewer refine the top-level GitHub Pull Request review summary and verdict (COMMENT / REQUEST_CHANGES / APPROVE). Respond directly and clearly to the reviewer\'s discussion or revision request.',
+      languagePolicy: buildLanguagePolicyBlock({
+        taskKind: 'review_summary_discuss',
+        aiLanguages,
+      }),
+      outputContract: `Respond in normal Markdown (do not wrap the entire reply in JSON).
+If you propose a revised summary body or a different review verdict, append this optional tag block (valid JSON) at the very end of your reply:
 <suggested_revision>
-{"eventType": "COMMENT | APPROVE | REQUEST_CHANGES", "summaryBody": "修订后的完整 Markdown 总评正文"}
-</suggested_revision>
-3. 除上述标记块外，正常使用 Markdown 回答即可，不要把整条回复包成 JSON。`;
+{"eventType": "COMMENT | APPROVE | REQUEST_CHANGES", "summaryBody": "Complete revised Markdown review summary"}
+</suggested_revision>`,
+    });
 
     const contextHeader = `## PR
-#${ctx.prMeta.prNumber} ${ctx.prMeta.title}（${ctx.prMeta.headRef} -> ${ctx.prMeta.baseRef}）
+#${ctx.prMeta.prNumber} ${ctx.prMeta.title} (${ctx.prMeta.headRef} -> ${ctx.prMeta.baseRef})
 
-## 当前选定的 Review 结论
+## Current Selected Review Verdict
 ${recommendedEvent}
 
-## 当前总评草稿
-${currentSummary?.trim() || '（暂无草稿）'}
+## Current Summary Draft
+${currentSummary?.trim() || '(No draft yet)'}
 
-## 已勾选的检视意见（共 ${selectedComments.length} 条）
+## Selected Review Comments (${selectedComments.length})
 ${commentList}`;
 
+    const instructionHeader = '## User Instruction';
     const messages: LlmMessage[] = [];
     if (history && history.length > 0) {
-      messages.push({ role: 'user', content: `${contextHeader}\n\n## 用户指令\n${history[0]!.content}` });
+      messages.push({ role: 'user', content: `${contextHeader}\n\n${instructionHeader}\n${history[0]!.content}` });
       for (let i = 1; i < history.length; i += 1) {
         messages.push({ role: history[i]!.role, content: history[i]!.content });
       }
       messages.push({ role: 'user', content: instruction.trim() });
     } else {
-      messages.push({ role: 'user', content: `${contextHeader}\n\n## 用户指令\n${instruction.trim()}` });
+      messages.push({ role: 'user', content: `${contextHeader}\n\n${instructionHeader}\n${instruction.trim()}` });
     }
 
     const result = await runStreamingToolLoop({
@@ -100,6 +108,7 @@ ${commentList}`;
       executeTool: async () => '',
       signal,
       maxToolSteps: 1,
+      uiLang,
       onEvent: async (event) => {
         if (event.type === 'text_delta') await emit(event);
       },
@@ -119,34 +128,44 @@ ${commentList}`;
     return;
   }
 
-  // 模式 B：首次 / 重新生成总评草稿
+  // Mode B: generate / regenerate top-level review summary draft
   const verdictHintMap: Record<ReviewEventType, string> = {
-    APPROVE: 'APPROVE（批准合入：语气肯定、简洁 LGTM，若有非阻塞建议仅作可选提示）',
-    REQUEST_CHANGES: 'REQUEST_CHANGES（要求修改：清晰列出合入前必须修复的关键问题与优先级）',
-    COMMENT: 'COMMENT（普通评论：客观总结发现与待确认问题，不强行阻塞合入）',
-    PENDING_DRAFT: 'PENDING_DRAFT（GitHub 草稿评论：按常规 Review 总评撰写）',
+    APPROVE: 'APPROVE (Approve to merge: concise, affirmative LGTM; mention any non-blocking suggestions as optional)',
+    REQUEST_CHANGES: 'REQUEST_CHANGES (Request changes: clearly list blocking issues and priorities to fix before merging)',
+    COMMENT: 'COMMENT (General comment: objectively summarize findings and open questions without blocking merge)',
+    PENDING_DRAFT: 'PENDING_DRAFT (GitHub pending draft review: write a standard top-level review summary)',
   };
 
-  const user = `## PR
-#${ctx.prMeta.prNumber} ${ctx.prMeta.title}（${ctx.prMeta.headRef} -> ${ctx.prMeta.baseRef}）
+  const systemPrompt = composeSystemPrompt({
+    roleAndRules: customPrompt,
+    languagePolicy: buildLanguagePolicyBlock({
+      taskKind: 'review_summary_generate',
+      aiLanguages,
+    }),
+    outputContract: 'Output the Markdown top-level review summary body directly—do not output JSON.',
+  });
 
-## 拟采用的 Review 结论
+  const user = `## PR
+#${ctx.prMeta.prNumber} ${ctx.prMeta.title} (${ctx.prMeta.headRef} -> ${ctx.prMeta.baseRef})
+
+## Intended Review Verdict
 ${verdictHintMap[recommendedEvent]}
 
-## 已勾选的检视意见（共 ${selectedComments.length} 条）
+## Selected Review Comments (${selectedComments.length})
 ${commentList}
 
-请结合上述 Review 结论，直接输出 Markdown 总评正文。`;
+Based on the intended review verdict above, output the Markdown review summary body directly following the Language Policy.`;
 
   const result = await runStreamingToolLoop({
     client: createLlmClientFor(providerConfig.protocol),
     provider: providerConfig,
-    systemPrompt: customPrompt,
+    systemPrompt,
     messages: [{ role: 'user', content: user }],
     tools: [],
     executeTool: async () => '',
     signal,
     maxToolSteps: 1,
+    uiLang,
     onEvent: async (event) => {
       if (event.type === 'text_delta') await emit(event);
     },

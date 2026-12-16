@@ -1,4 +1,4 @@
-import type { FileReviewTrace, LlmProtocol } from '@deepviewer/shared';
+import type { FileReviewTrace, LlmProtocol, UiLang } from '@deepviewer/shared';
 import { AppError } from '../errors.js';
 import { createAnthropicClient } from './llm-clients/anthropic.client.js';
 import { createOpenAiClient } from './llm-clients/openai.client.js';
@@ -23,7 +23,7 @@ export function createLlmClientFor(protocol: LlmProtocol): LlmClient {
 
 function assertNotAborted(signal: AbortSignal): void {
   if (signal.aborted) {
-    throw new AppError(499, 'TASK_ABORTED', '任务已被用户中止');
+    throw new AppError(499, 'TASK_ABORTED', 'Task aborted by user');
   }
 }
 
@@ -65,8 +65,9 @@ function previewArgs(argsJson: string): string {
   }
 }
 
-/** 将工具调用参数格式化为人类可读的中文操作摘要（替代原始 JSON 展示） */
-export function formatToolCallSummary(name: string, argsJson: string): string {
+/** Format tool call arguments into a concise human-readable summary (instead of raw JSON) */
+export function formatToolCallSummary(name: string, argsJson: string, uiLang: UiLang = 'en'): string {
+  const isZh = uiLang === 'zh';
   let args: Record<string, unknown> = {};
   try {
     const parsed = JSON.parse(argsJson || '{}') as unknown;
@@ -84,26 +85,32 @@ export function formatToolCallSummary(name: string, argsJson: string): string {
     const s = num('startLine');
     const e = num('endLine');
     const range = s !== null || e !== null ? `:${s ?? 1}-${e ?? ''}` : '';
-    return p ? `读取 ${p}${range}` : `读取文件 ${previewArgs(argsJson)}`;
+    if (isZh) return p ? `读取 ${p}${range}` : `读取文件 ${previewArgs(argsJson)}`;
+    const enRange = s !== null || e !== null ? ` (lines ${s ?? 1}-${e ?? ''})` : '';
+    return p ? `Read ${p}${enRange}` : `Read file ${previewArgs(argsJson)}`;
   }
   if (name === 'search_code') {
     const q = str('query');
     const dir = str('path') || str('dir') || str('glob');
-    if (q) return dir ? `搜索 "${q}"（${dir}）` : `搜索 "${q}"`;
+    if (q) {
+      if (isZh) return dir ? `搜索 "${q}"（${dir}）` : `搜索 "${q}"`;
+      return dir ? `Search "${q}" in ${dir}` : `Search "${q}"`;
+    }
   }
   if (name === 'git_show_base') {
     const p = str('path');
-    if (p) return `对比基线 ${p}`;
+    if (p) return isZh ? `对比基线 ${p}` : `Git base ${p}`;
   }
   if (name === 'git_blame') {
     const p = str('path');
     const s = num('startLine');
     const e = num('endLine');
     const range = s !== null ? `:${s}-${e ?? s}` : '';
-    if (p) return `查看 Blame ${p}${range}`;
+    if (p) return isZh ? `查看 Blame ${p}${range}` : `Git blame ${p}${range}`;
   }
   if (name === 'list_dir') {
-    return `查看目录 ${str('path') || '.'}`;
+    const p = str('path') || '.';
+    return isZh ? `查看目录 ${p}` : `List dir ${p}`;
   }
   return `${name} ${previewArgs(argsJson)}`;
 }
@@ -121,10 +128,11 @@ async function executeToolCallsParallel(
   onEvent: ((event: AgentInternalEvent) => void | Promise<void>) | undefined,
   filePaths?: string[],
   recordedToolCalls?: string[],
+  uiLang: UiLang = 'en',
 ): Promise<LlmMessage[]> {
   assertNotAborted(signal);
   for (const call of toolCalls) {
-    const summary = formatToolCallSummary(call.name, call.argumentsJson);
+    const summary = formatToolCallSummary(call.name, call.argumentsJson, uiLang);
     if (recordedToolCalls && recordedToolCalls.length < 30) {
       recordedToolCalls.push(summary);
     }
@@ -161,8 +169,9 @@ async function executeToolCallsParallel(
  */
 export function buildStructuredStepMessages(
   messages: LlmMessage[],
-  opts: { step: number; maxToolSteps: number; hasTools: boolean },
+  opts: { step: number; maxToolSteps: number; hasTools: boolean; uiLang?: UiLang },
 ): LlmMessage[] {
+  const isZh = opts.uiLang === 'zh';
   const stepMessages: LlmMessage[] = [...messages];
   const lastStep = opts.step === opts.maxToolSteps - 1;
   const lastIdx = stepMessages.length - 1;
@@ -171,7 +180,9 @@ export function buildStructuredStepMessages(
   if (lastStep && endsWithTool) {
     stepMessages.push({
       role: 'user',
-      content: '工具调用步数已达上限，请立即基于现有证据精炼收敛并输出最终纯 JSON，不要再调用工具或展开冗长推理。',
+      content: isZh
+        ? '工具调用步数已达上限，请立即基于现有证据精炼收敛并输出最终纯 JSON，不要再调用工具或展开冗长推理。'
+        : 'Tool step budget reached. Immediately synthesize the existing evidence and output the final raw JSON only without further tool calls or lengthy reasoning.',
     });
     return stepMessages;
   }
@@ -181,10 +192,13 @@ export function buildStructuredStepMessages(
     const maxToolRounds = Math.max(1, opts.maxToolSteps - 1);
     const remainingToolRounds = Math.max(0, maxToolRounds - usedToolRounds);
     if (remainingToolRounds > 0 && (usedToolRounds >= 2 || remainingToolRounds <= 2)) {
-      const nudge =
-        remainingToolRounds === 1
+      const nudge = isZh
+        ? remainingToolRounds === 1
           ? `[审阅进度提示：已完成 ${usedToolRounds}/${maxToolRounds} 轮工具查证（仅剩最后 1 轮工具调用）。若核心问题与代码证据已基本明确，请直接输出最终 JSON；若确有最后一个关键点待核实，请合并在下一轮一次查清。]`
-          : `[审阅进度提示：已完成 ${usedToolRounds}/${maxToolRounds} 轮工具查证（剩余 ${remainingToolRounds} 轮）。大部分文件在 2–4 轮内即可收敛：若核心问题与代码证据已核实（或确认无实质问题），请立即停止探索并直接输出最终 JSON，避免做边缘发散搜索。]`;
+          : `[审阅进度提示：已完成 ${usedToolRounds}/${maxToolRounds} 轮工具查证（剩余 ${remainingToolRounds} 轮）。大部分文件在 2–4 轮内即可收敛：若核心问题与代码证据已核实（或确认无实质问题），请立即停止探索并直接输出最终 JSON，避免做边缘发散搜索。]`
+        : remainingToolRounds === 1
+          ? `[Progress note: completed ${usedToolRounds}/${maxToolRounds} tool rounds (1 tool round remaining). If the core findings and code evidence are clear, output the final JSON now; otherwise batch any final verification into the next round.]`
+          : `[Progress note: completed ${usedToolRounds}/${maxToolRounds} tool rounds (${remainingToolRounds} rounds remaining). Most files converge within 2-4 rounds: once key findings are verified (or confirmed clean), stop exploring and output the final JSON immediately.]`;
       stepMessages.push({ role: 'user', content: nudge });
     }
   }
@@ -204,6 +218,8 @@ export async function runStructuredAgentLoop<T>(
   trace: FileReviewTrace;
 }> {
   const { client, provider, schema, executeTool, signal, onEvent } = opts;
+  const uiLang: UiLang = opts.uiLang ?? 'en';
+  const isZh = uiLang === 'zh';
   const messages: LlmMessage[] = [
     { role: 'system', content: opts.systemPrompt },
     { role: 'user', content: opts.userPrompt },
@@ -234,12 +250,15 @@ export async function runStructuredAgentLoop<T>(
       step,
       maxToolSteps,
       hasTools,
+      uiLang,
     });
     if (step > 0 || opts.taskLabel) {
       await emit(onEvent, {
         type: 'progress',
         stage: 'llm_step',
-        message: `${labelPrefix}第 ${step + 1}/${maxToolSteps} 轮推理中${step > 0 ? `（已耗时 ${formatElapsed(startedAt)}）` : '…'}`,
+        message: isZh
+          ? `${labelPrefix}第 ${step + 1}/${maxToolSteps} 轮推理中${step > 0 ? `（已耗时 ${formatElapsed(startedAt)}）` : '…'}`
+          : `${labelPrefix}Step ${step + 1}/${maxToolSteps}: reasoning${step > 0 ? ` (${formatElapsed(startedAt)} elapsed)` : '...'}`,
         ...(opts.filePaths ? { filePaths: opts.filePaths } : {}),
       });
     }
@@ -290,11 +309,19 @@ export async function runStructuredAgentLoop<T>(
           if (now - lastHeartbeatAt < 2_500) return;
           lastHeartbeatAt = now;
           const size = chars >= 1000 ? `${(chars / 1000).toFixed(1)}K` : `${chars}`;
-          const verb = channel === 'reasoning' ? '思考中' : '生成中';
+          const verb = isZh
+            ? channel === 'reasoning'
+              ? '思考中'
+              : '生成中'
+            : channel === 'reasoning'
+              ? 'thinking'
+              : 'generating';
           void emit(onEvent, {
             type: 'progress',
             stage: 'llm_heartbeat',
-            message: `${labelPrefix}第 ${step + 1}/${maxToolSteps} 轮${verb} · 已接收 ${size} 字符（${formatElapsed(startedAt)}）`,
+            message: isZh
+              ? `${labelPrefix}第 ${step + 1}/${maxToolSteps} 轮${verb} · 已接收 ${size} 字符（${formatElapsed(startedAt)}）`
+              : `${labelPrefix}Step ${step + 1}/${maxToolSteps}: ${verb} · ${size} chars received (${formatElapsed(startedAt)})`,
             ...(opts.filePaths ? { filePaths: opts.filePaths } : {}),
           });
         },
@@ -312,7 +339,9 @@ export async function runStructuredAgentLoop<T>(
         await emit(onEvent, {
           type: 'progress',
           stage: 'llm_step',
-          message: `${labelPrefix}第 ${step + 1}/${maxToolSteps} 轮连接空闲中断，正在自动重连重试…`,
+          message: isZh
+            ? `${labelPrefix}第 ${step + 1}/${maxToolSteps} 轮连接空闲中断，正在自动重连重试…`
+            : `${labelPrefix}Step ${step + 1}/${maxToolSteps}: stream idle timeout, reconnecting and retrying...`,
           ...(opts.filePaths ? { filePaths: opts.filePaths } : {}),
         });
         lastHeartbeatAt = 0;
@@ -346,6 +375,7 @@ export async function runStructuredAgentLoop<T>(
         onEvent,
         opts.filePaths,
         recordedToolCalls,
+        uiLang,
       );
       messages.push(...toolMessages);
       continue;
@@ -361,21 +391,36 @@ export async function runStructuredAgentLoop<T>(
     throw new AppError(
       502,
       'LLM_API_ERROR',
-      `模型在 ${maxToolSteps} 步内未输出最终 JSON（一直处于工具调用状态）`,
+      `Model did not produce final JSON within ${maxToolSteps} steps (remained in tool-calling state)`,
     );
   }
 
-  // JSON 提取与校验 + 最多 1 次自动修复重试
+  // JSON extraction, schema validation, and at most 1 automatic repair retry
   let attempt = parseWithSchema(finalContent, schema);
   if (attempt.data === undefined) {
     assertNotAborted(signal);
     const truncatedByLength = finalFinishReason === 'length';
     const isEmpty = finalContent.trim().length === 0;
-    const repairPrompt = truncatedByLength
-      ? '你的上一次输出达到最大 Token 上限被截断，导致 JSON 未闭合。请显著精简每条描述字数，确保完整输出闭合的纯 JSON，不要附加解释文字。'
-      : isEmpty
-        ? '你的上一次回复内容为空。请直接输出符合要求格式的纯 JSON，不要附加任何解释文字。'
-        : `你的输出未通过格式校验：${attempt.errorDetail}。请仅输出符合要求格式的纯 JSON，不要附加任何解释文字。`;
+    const repairPrompt = isZh
+      ? truncatedByLength
+        ? '你的上一次输出达到最大 Token 上限被截断，导致 JSON 未闭合。请显著精简每条描述字数，确保完整输出闭合的纯 JSON，不要附加解释文字。'
+        : isEmpty
+          ? '你的上一次回复内容为空。请直接输出符合要求格式的纯 JSON，不要附加任何解释文字。'
+          : `你的输出未通过格式校验：${attempt.errorDetail}。请仅输出符合要求格式的纯 JSON，不要附加任何解释文字。`
+      : truncatedByLength
+        ? 'Your previous output hit the max token limit and was truncated before the JSON closed. Significantly shorten each description and output complete, valid raw JSON only without extra commentary.'
+        : isEmpty
+          ? 'Your previous response was empty. Output valid raw JSON matching the required schema only, without extra commentary.'
+          : `Your output failed format validation: ${attempt.errorDetail}. Output valid raw JSON matching the required schema only, without extra commentary.`;
+
+    await emit(onEvent, {
+      type: 'progress',
+      stage: 'llm_repair',
+      message: isZh
+        ? `${labelPrefix}输出 JSON 格式校验未通过，正在自动修复重试…`
+        : `${labelPrefix}JSON validation failed, retrying with format repair...`,
+      ...(opts.filePaths ? { filePaths: opts.filePaths } : {}),
+    });
 
     const retryMessages: LlmMessage[] = isEmpty
       ? [...messages, { role: 'user', content: repairPrompt }]
@@ -402,9 +447,9 @@ export async function runStructuredAgentLoop<T>(
     attempt = parseWithSchema(retry.content, schema);
     if (attempt.data === undefined) {
       const reasonTag = retry.finishReason === 'length'
-        ? '（输出被 max_tokens 截断，可在设置页适当调大 maxTokens）'
+        ? ' (output truncated by max_tokens; increase maxTokens in Settings)'
         : retry.content.trim().length === 0
-          ? '（模型返回内容为空）'
+          ? ' (model returned empty content)'
           : '';
       console.warn(
         `[DeepViewer] JSON format validation failed (model=${provider.model}, finishReason=${retry.finishReason ?? finalFinishReason ?? 'unknown'}, len=${retry.content.length}):`,
@@ -437,6 +482,7 @@ export interface StreamingLoopOptions {
   executeTool: (name: string, argsJson: string, signal: AbortSignal) => Promise<string>;
   signal: AbortSignal;
   maxToolSteps: number;
+  uiLang?: UiLang;
   onEvent?: (event: AgentInternalEvent) => void | Promise<void>;
 }
 
@@ -530,6 +576,9 @@ export async function runStreamingToolLoop(
       toolCache,
       signal,
       onEvent,
+      undefined,
+      undefined,
+      opts.uiLang ?? 'en',
     );
     messages.push(...toolMessages);
   }
@@ -620,7 +669,7 @@ export const builtinLlmAgentProvider: AgentProvider = {
           break;
         default: {
           const exhaustive: never = input;
-          throw new AppError(400, 'VALIDATION_ERROR', `未知任务类型: ${JSON.stringify(exhaustive)}`);
+          throw new AppError(400, 'VALIDATION_ERROR', `Unknown task type: ${JSON.stringify(exhaustive)}`);
         }
       }
     });

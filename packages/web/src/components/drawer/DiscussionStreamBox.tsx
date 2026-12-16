@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Brain, ChevronDown, ChevronRight, RefreshCw, Square, Wrench } from 'lucide-react';
+import { useI18n } from '../../i18n/index.js';
 
 /** 讨论抽屉共用的流式推理卡片：展示实时思考流、查仓工具列表、耗时与手动中断按钮 */
 export function DiscussionStreamBox({
@@ -15,6 +16,7 @@ export function DiscussionStreamBox({
   startedAt: number;
   onStop?: () => void;
 }) {
+  const { tr } = useI18n();
   const [thinkingOpen, setThinkingOpen] = useState(true);
   const [elapsedSec, setElapsedSec] = useState(() =>
     Math.max(0, Math.floor((Date.now() - startedAt) / 1000)),
@@ -41,7 +43,11 @@ export function DiscussionStreamBox({
       <div className="mb-2 flex items-center gap-2 text-[11px]">
         <RefreshCw className="h-3 w-3 shrink-0 animate-spin text-[#8db2ff]" />
         <span className="font-medium text-[#93c5fd]">
-          {content ? '正在生成回复' : reasoning ? 'AI 深度思考中' : '正在思考与查仓'}
+          {content
+            ? tr('Generating reply', '正在生成回复')
+            : reasoning
+              ? tr('AI is reasoning deeply', 'AI 深度思考中')
+              : tr('Thinking & inspecting repo', '正在思考与查仓')}
         </span>
         <span className="mono text-slate-500">{dur}</span>
         {onStop && (
@@ -50,7 +56,7 @@ export function DiscussionStreamBox({
             onClick={onStop}
             className="ml-auto flex shrink-0 items-center gap-1 rounded border border-red-500/40 bg-red-500/10 px-2 py-0.5 text-[11px] text-red-300 hover:bg-red-500/20 hover:text-red-200"
           >
-            <Square className="h-2.5 w-2.5 fill-current" /> 停止
+            <Square className="h-2.5 w-2.5 fill-current" /> {tr('Stop', '停止')}
           </button>
         )}
       </div>
@@ -75,8 +81,10 @@ export function DiscussionStreamBox({
           >
             {thinkingOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
             <Brain className="h-3 w-3" />
-            <span>AI 实时思考过程</span>
-            <span className="mono ml-auto text-[10px] text-slate-500">{reasoning.length} 字</span>
+            <span>{tr('AI Live Reasoning', 'AI 实时思考过程')}</span>
+            <span className="mono ml-auto text-[10px] text-slate-500">
+              {tr('{n} chars', '{n} 字', { n: reasoning.length })}
+            </span>
           </button>
           {thinkingOpen && (
             <div
@@ -93,7 +101,7 @@ export function DiscussionStreamBox({
         <div className="md-body whitespace-pre-wrap text-[13px] text-slate-300">{content}</div>
       ) : (
         !reasoning.trim() && (
-          <div className="text-xs text-slate-500">等待模型响应…</div>
+          <div className="text-xs text-slate-500">{tr('Waiting for model response…', '等待模型响应…')}</div>
         )
       )}
     </div>

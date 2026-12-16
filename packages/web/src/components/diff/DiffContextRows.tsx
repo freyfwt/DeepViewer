@@ -1,5 +1,6 @@
 import { ArrowDownToLine, ArrowUpToLine, ChevronsUpDown, Loader2 } from 'lucide-react';
 import { CONTEXT_EXPAND_STEP, type GapSpec } from './diff-context.js';
+import { useI18n } from '../../i18n/index.js';
 
 export interface GapExpanderRowProps {
   gap: GapSpec;
@@ -21,6 +22,7 @@ export function GapExpanderRow({
   error,
   onExpand,
 }: GapExpanderRowProps) {
+  const { tr } = useI18n();
   if (remainingCount === 0) return null;
 
   const isTop = gap.position === 'top';
@@ -37,7 +39,7 @@ export function GapExpanderRow({
         <div className="flex flex-wrap items-center gap-1.5">
           {loading ? (
             <span className="flex items-center gap-1 text-[#8db2ff]">
-              <Loader2 className="h-3 w-3 animate-spin" /> 正在加载上下文…
+              <Loader2 className="h-3 w-3 animate-spin" /> {tr('Loading context…', '正在加载上下文…')}
             </span>
           ) : (
             <>
@@ -47,10 +49,12 @@ export function GapExpanderRow({
                   type="button"
                   onClick={() => onExpand(gap.id, 'down')}
                   className="inline-flex items-center gap-1 rounded border border-[#25314a] bg-[#162033] px-1.5 py-0.5 text-[11px] text-slate-300 hover:border-[#3b62d9] hover:text-white"
-                  title="向下展开 20 行上下文"
+                  title={tr('Expand {n} lines down', '向下展开 {n} 行上下文', { n: CONTEXT_EXPAND_STEP })}
                 >
                   <ArrowDownToLine className="h-3 w-3 text-[#8db2ff]" />
-                  {remainingCount === null ? '向下展开 20 行' : `向下 ${CONTEXT_EXPAND_STEP} 行`}
+                  {remainingCount === null
+                    ? tr('Expand {n} lines down', '向下展开 {n} 行', { n: CONTEXT_EXPAND_STEP })
+                    : tr('Down {n} lines', '向下 {n} 行', { n: CONTEXT_EXPAND_STEP })}
                 </button>
               )}
 
@@ -60,10 +64,10 @@ export function GapExpanderRow({
                   type="button"
                   onClick={() => onExpand(gap.id, 'up')}
                   className="inline-flex items-center gap-1 rounded border border-[#25314a] bg-[#162033] px-1.5 py-0.5 text-[11px] text-slate-300 hover:border-[#3b62d9] hover:text-white"
-                  title="向上展开 20 行上下文"
+                  title={tr('Expand {n} lines up', '向上展开 {n} 行上下文', { n: CONTEXT_EXPAND_STEP })}
                 >
                   <ArrowUpToLine className="h-3 w-3 text-[#8db2ff]" />
-                  向上 {CONTEXT_EXPAND_STEP} 行
+                  {tr('Up {n} lines', '向上 {n} 行', { n: CONTEXT_EXPAND_STEP })}
                 </button>
               )}
 
@@ -72,16 +76,16 @@ export function GapExpanderRow({
                 type="button"
                 onClick={() => onExpand(gap.id, 'all')}
                 className="inline-flex items-center gap-1 rounded border border-[#25314a] bg-[#141c2d] px-1.5 py-0.5 text-[11px] text-[#93c5fd] hover:border-[#3b62d9] hover:bg-[#1a2640] hover:text-white"
-                title="展开该处全部隐藏行"
+                title={tr('Expand all hidden lines here', '展开该处全部隐藏行')}
               >
                 <ChevronsUpDown className="h-3 w-3" />
                 {remainingCount === null
-                  ? '展开到底'
+                  ? tr('Expand to end', '展开到底')
                   : isTop
-                    ? `展开上方全部 ${remainingCount} 行`
+                    ? tr('Expand all {n} lines above', '展开上方全部 {n} 行', { n: remainingCount })
                     : isBottom
-                      ? `展开下方全部 ${remainingCount} 行`
-                      : `展开全部 ${remainingCount} 行`}
+                      ? tr('Expand all {n} lines below', '展开下方全部 {n} 行', { n: remainingCount })
+                      : tr('Expand all {n} lines', '展开全部 {n} 行', { n: remainingCount })}
               </button>
             </>
           )}

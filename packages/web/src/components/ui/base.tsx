@@ -2,6 +2,8 @@ import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import type { CommentSeverity, UiLang } from '@deepviewer/shared';
+import { severityLabel } from '../../i18n/index.js';
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -23,6 +25,14 @@ export const SEVERITY_META: Record<string, { label: string; className: string }>
   question: { label: 'Question', className: 'bg-purple-500/20 text-purple-400' },
 };
 
+export function getSeverityMeta(severity: string, lang?: UiLang): { label: string; className: string } {
+  const base = SEVERITY_META[severity];
+  return {
+    label: severityLabel(severity as CommentSeverity, lang),
+    className: base?.className ?? 'bg-slate-500/20 text-slate-400',
+  };
+}
+
 export const FILE_STATUS_META: Record<string, { label: string; className: string }> = {
   added: { label: 'A', className: 'text-emerald-500' },
   modified: { label: 'M', className: 'text-amber-500' },
@@ -30,7 +40,7 @@ export const FILE_STATUS_META: Record<string, { label: string; className: string
   renamed: { label: 'R', className: 'text-purple-400' },
 };
 
-/** 根据 shadcn 风格弹窗外壳 */
+/** shadcn-style modal wrapper */
 export function Modal({
   title,
   onClose,

@@ -85,7 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
 
         let loadingHTML = """
         <!doctype html><html><body style="margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#0d1017;color:#94a3b8;font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-size:14px;">
-        <div style="text-align:center"><div style="font-size:16px;font-weight:600;color:#e2e8f0;margin-bottom:8px;">DeepViewer</div><div>正在启动本地服务…</div></div>
+        <div style="text-align:center"><div style="font-size:16px;font-weight:600;color:#e2e8f0;margin-bottom:8px;">DeepViewer</div><div>Starting local server…</div></div>
         </body></html>
         """
         webView.loadHTMLString(loadingHTML, baseURL: nil)
@@ -97,45 +97,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     private func setupMainMenu() {
         let mainMenu = NSMenu()
 
-        // App 菜单
+        // App menu
         let appItem = NSMenuItem()
         let appMenu = NSMenu(title: "DeepViewer")
-        appMenu.addItem(withTitle: "关于 DeepViewer", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(withTitle: "About DeepViewer", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(NSMenuItem.separator())
-        appMenu.addItem(withTitle: "隐藏 DeepViewer", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: "Hide DeepViewer", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(NSMenuItem.separator())
-        appMenu.addItem(withTitle: "退出 DeepViewer", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "Quit DeepViewer", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         mainMenu.addItem(appItem)
 
-        // 编辑菜单（确保 WKWebView 内 Cmd+C / Cmd+V / Cmd+A / Cmd+Z 正常工作）
+        // Edit menu (ensures Cmd+C / Cmd+V / Cmd+A / Cmd+Z work properly in WKWebView)
         let editItem = NSMenuItem()
-        let editMenu = NSMenu(title: "编辑")
-        editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
-        let redo = editMenu.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
         redo.keyEquivalentModifierMask = [.command, .shift]
         editMenu.addItem(NSMenuItem.separator())
-        editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = editMenu
         mainMenu.addItem(editItem)
 
-        // 视图菜单
+        // View menu
         let viewItem = NSMenuItem()
-        let viewMenu = NSMenu(title: "显示")
-        viewMenu.addItem(withTitle: "重新加载", action: #selector(reloadPage), keyEquivalent: "r")
+        let viewMenu = NSMenu(title: "View")
+        viewMenu.addItem(withTitle: "Reload", action: #selector(reloadPage), keyEquivalent: "r")
         viewMenu.addItem(NSMenuItem.separator())
-        viewMenu.addItem(withTitle: "切换全屏", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+        viewMenu.addItem(withTitle: "Toggle Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
         viewItem.submenu = viewMenu
         mainMenu.addItem(viewItem)
 
-        // 窗口菜单
+        // Window menu
         let winItem = NSMenuItem()
-        let winMenu = NSMenu(title: "窗口")
-        winMenu.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
-        winMenu.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let winMenu = NSMenu(title: "Window")
+        winMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        winMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         winItem.submenu = winMenu
         mainMenu.addItem(winItem)
 
@@ -235,7 +235,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             guard let self = self else { return }
 
             guard let cfg = self.loadConfig() else {
-                self.showFatalError("缺少配置文件 Contents/Resources/config.json，请重新运行 pnpm install-app。")
+                self.showFatalError("Missing configuration file Contents/Resources/config.json. Please run pnpm install-app again.")
                 return
             }
 
@@ -276,14 +276,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                 try proc.run()
                 self.serverProcess = proc
             } catch {
-                self.showFatalError("启动本地服务失败：\(error.localizedDescription)")
+                self.showFatalError("Failed to start local server: \(error.localizedDescription)")
                 return
             }
 
             let deadline = Date().addingTimeInterval(12.0)
             while Date() < deadline {
                 if !proc.isRunning {
-                    self.showFatalError("本地服务异常退出，请查看日志：~/Library/Application Support/DeepViewer/server.log")
+                    self.showFatalError("Local server exited unexpectedly. Please check logs: ~/Library/Application Support/DeepViewer/server.log")
                     return
                 }
                 if let ready = self.readExistingHealthyURL() {
@@ -296,7 +296,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                 Thread.sleep(forTimeInterval: 0.15)
             }
 
-            self.showFatalError("等待本地服务就绪超时，请查看日志：~/Library/Application Support/DeepViewer/server.log")
+            self.showFatalError("Timed out waiting for local server to become ready. Please check logs: ~/Library/Application Support/DeepViewer/server.log")
         }
     }
 
@@ -304,9 +304,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         DispatchQueue.main.async {
             let alert = NSAlert()
             alert.alertStyle = .critical
-            alert.messageText = "DeepViewer 启动失败"
+            alert.messageText = "DeepViewer Failed to Start"
             alert.informativeText = message
-            alert.addButton(withTitle: "退出")
+            alert.addButton(withTitle: "Quit")
             alert.runModal()
             NSApp.terminate(nil)
         }
@@ -336,7 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         let alert = NSAlert()
         alert.messageText = "DeepViewer"
         alert.informativeText = message
-        alert.addButton(withTitle: "确定")
+        alert.addButton(withTitle: "OK")
         alert.runModal()
         completionHandler()
     }
@@ -345,8 +345,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         let alert = NSAlert()
         alert.messageText = "DeepViewer"
         alert.informativeText = message
-        alert.addButton(withTitle: "确定")
-        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Cancel")
         completionHandler(alert.runModal() == .alertFirstButtonReturn)
     }
 

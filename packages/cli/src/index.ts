@@ -17,7 +17,7 @@ import {
 } from './runtime.js';
 import { installDesktopApp, uninstallDesktopApp } from './installer.js';
 
-/** 探测可用端口：被占用时自动递增，port=0 时随机 */
+/** Find an available port: auto-increment if occupied, or pick a random port when preferred is 0 */
 function findFreePort(preferred: number): Promise<number> {
   return new Promise((resolve, reject) => {
     const tryListen = (port: number, attemptsLeft: number) => {
@@ -59,7 +59,7 @@ async function launchDaemonAndOpen(opts: {
   const args = [cliEntry, '--no-open', '--port', opts.port];
   if (opts.dataDir) args.push('--data-dir', opts.dataDir);
 
-  // macOS 优先用 launchctl bootstrap 放入独立服务域，防止 .app 退出后被 LaunchServices 回收
+  // On macOS, prefer launchctl bootstrap in a separate service domain so LaunchServices doesn't kill the child when .app exits
   const startedViaLaunchd = startMacLaunchdDaemon(process.execPath, args, logPath);
   if (!startedViaLaunchd) {
     const outFd = fs.openSync(logPath, 'a');
@@ -75,7 +75,7 @@ async function launchDaemonAndOpen(opts: {
 
   const ready = await waitForServer(12_000);
   if (!ready) {
-    console.error(`DeepViewer 后台服务启动超时，请查看日志：${logPath}`);
+    console.error(`Timed out waiting for DeepViewer background service to start. See logs: ${logPath}`);
     process.exit(1);
   }
   console.log(`DeepViewer running in background at ${ready.url} (PID ${ready.pid})`);
@@ -84,13 +84,13 @@ async function launchDaemonAndOpen(opts: {
 
 program
   .name('deepviewer')
-  .description('DeepViewer — 本地优先的 PR 代码理解与检视工作台')
+  .description('DeepViewer — Local-first PR code comprehension and review workbench')
   .version('0.1.0')
-  .option('-p, --port <number>', '指定监听端口（默认 3456，被占用自动递增；0 = 随机）', '3456')
-  .option('--browser', '强制使用系统默认浏览器普通标签页打开（不走 --app 独立窗口）', false)
-  .option('--no-open', '仅启动本地服务，不自动弹窗口')
-  .option('--daemon', '以单例后台模式启动并立即打开窗口（桌面图标默认使用）', false)
-  .option('--data-dir <path>', '覆盖应用数据目录（DEEPVIEWER_DATA_DIR）')
+  .option('-p, --port <number>', 'Listening port (default 3456, auto-increments if occupied; 0 = random)', '3456')
+  .option('--browser', 'Open in a regular tab of the system default browser instead of a standalone --app window', false)
+  .option('--no-open', 'Start the local server only without opening a window')
+  .option('--daemon', 'Start as a singleton background service and open the window immediately (used by desktop launchers)', false)
+  .option('--data-dir <path>', 'Override application data directory (DEEPVIEWER_DATA_DIR)')
   .action(async (opts: { port: string; browser: boolean; open: boolean; daemon: boolean; dataDir?: string }) => {
     if (opts.dataDir) {
       process.env['DEEPVIEWER_DATA_DIR'] = opts.dataDir;
@@ -101,7 +101,7 @@ program
       return;
     }
 
-    // 非 --no-open 场景下，如果后台单例已在运行则直接复用并秒开窗口
+    // Unless --no-open is set, reuse an already running singleton server and open the window immediately
     if (opts.open) {
       const existing = await findRunningServer();
       if (existing) {
@@ -116,7 +116,7 @@ program
     try {
       port = await findFreePort(requestedPort);
     } catch (err) {
-      console.error('端口探测失败：', (err as Error).message);
+      console.error('Failed to find an available port:', (err as Error).message);
       process.exit(1);
     }
 
@@ -125,7 +125,7 @@ program
     const shutdown = async (reason: string) => {
       if (shuttingDown) return;
       shuttingDown = true;
-      console.log(`\n收到 ${reason}，正在优雅退出...`);
+      console.log(`\nReceived ${reason}, shutting down gracefully...`);
       try {
         clearRuntimeInfo(process.pid);
         await closeFn?.();
@@ -150,7 +150,7 @@ program
     });
 
     console.log(`DeepViewer running at ${server.url}`);
-    console.log('按 Ctrl+C 退出。');
+    console.log('Press Ctrl+C to stop.');
 
     if (opts.open) {
       openAppWindow(server.url, { preferAppWindow: !opts.browser });
@@ -162,8 +162,8 @@ program
 
 program
   .command('install-app')
-  .description('在当前系统安装带图标的桌面应用快捷入口（支持 macOS / Windows / Linux）')
-  .option('--dir <path>', '自定义安装目录')
+  .description('Install a desktop app shortcut with icon for the current OS (macOS / Windows / Linux)')
+  .option('--dir <path>', 'Custom installation directory')
   .action((opts: { dir?: string }) => {
     const result = installDesktopApp({ targetDir: opts.dir });
     for (const note of result.notes) console.log(`✓ ${note}`);
@@ -171,21 +171,21 @@ program
 
 program
   .command('uninstall-app')
-  .description('卸载已安装的桌面应用快捷入口（不影响本地数据与缓存）')
-  .option('--dir <path>', '自定义卸载目录')
+  .description('Uninstall the desktop app shortcut (local data and cache are preserved)')
+  .option('--dir <path>', 'Custom uninstall directory')
   .action((opts: { dir?: string }) => {
     const result = uninstallDesktopApp({ targetDir: opts.dir });
     if (result.removedPaths.length === 0) {
-      console.log('未发现已安装的 DeepViewer 桌面应用。');
+      console.log('No installed DeepViewer desktop app found.');
     } else {
-      for (const p of result.removedPaths) console.log(`✓ 已移除：${p}`);
+      for (const p of result.removedPaths) console.log(`✓ Removed: ${p}`);
     }
   });
 
 program
   .command('stop')
-  .description('停止正在后台运行的 DeepViewer 服务')
-  .option('--data-dir <path>', '覆盖应用数据目录（DEEPVIEWER_DATA_DIR）')
+  .description('Stop the running DeepViewer background service')
+  .option('--data-dir <path>', 'Override application data directory (DEEPVIEWER_DATA_DIR)')
   .action(async (opts: { dataDir?: string }) => {
     const dataDir = opts.dataDir ?? (program.opts() as { dataDir?: string }).dataDir;
     if (dataDir) process.env['DEEPVIEWER_DATA_DIR'] = dataDir;
@@ -194,6 +194,6 @@ program
   });
 
 program.parseAsync(process.argv).catch((err) => {
-  console.error('启动失败：', err);
+  console.error('Failed to start:', err);
   process.exit(1);
 });

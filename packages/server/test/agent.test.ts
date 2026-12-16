@@ -249,7 +249,7 @@ describe('structured loop behaviors', () => {
     expect(msgs.at(-2)).toEqual({ role: 'assistant', content: 'I will answer: oops not json' });
     const lastMsg = msgs.at(-1)!;
     expect(lastMsg.role).toBe('user');
-    expect(lastMsg.content).toContain('未通过格式校验');
+    expect(lastMsg.content).toContain('failed format validation');
   });
 
   it('throws LLM_API_ERROR after the single repair retry fails', async () => {
@@ -319,7 +319,7 @@ describe('structured loop behaviors', () => {
     const last = requests[2]!;
     expect(last.tools).toEqual([]);
     const messages = last.messages as Array<{ role: string; content: string }>;
-    expect(messages.some((m) => m.content.includes('步数已达上限'))).toBe(true);
+    expect(messages.some((m) => m.content.includes('Tool step budget reached'))).toBe(true);
   });
 
   it('aborts immediately when signal already aborted', async () => {
@@ -584,7 +584,7 @@ describe('harness optimizations (parallel tools, dedup, context preloader, fallb
       legalLeftLines: [],
       legalRightLines: [1],
     });
-    expect(small).toContain('完整文件');
+    expect(small).toContain('Full file');
     expect(small).toContain('L1: export function helper');
 
     const large = buildExpandedFileContext(wtDir, {
@@ -612,7 +612,7 @@ describe('harness optimizations (parallel tools, dedup, context preloader, fallb
     });
     expect(large).toContain('L1: line 1');
     expect(large).toContain('L120: line 120');
-    expect(large).toContain('省略');
+    expect(large).toContain('omitted');
 
     expect(
       buildExpandedFileContext(wtDir, {
@@ -837,7 +837,7 @@ describe('harness optimizations (parallel tools, dedup, context preloader, fallb
     });
     expect(res.data).toEqual({ ok: true });
     expect(calls).toBe(2);
-    expect(progressMsgs.some((m) => m.includes('自动重连重试'))).toBe(true);
+    expect(progressMsgs.some((m) => m.includes('reconnecting and retrying'))).toBe(true);
     expect(progressMsgs.some((m) => m.includes('1.2K'))).toBe(true);
   });
 
@@ -950,7 +950,7 @@ describe('harness optimizations (parallel tools, dedup, context preloader, fallb
     expect(stepMsgs[5]!.content).toBe(big);
     expect(stepMsgs[7]!.content).toBe(big);
     expect(stepMsgs[8]).toMatchObject({ role: 'user' });
-    expect(stepMsgs[8]!.content).toContain('已完成 3/9 轮工具查证（剩余 6 轮）');
+    expect(stepMsgs[8]!.content).toContain('completed 3/9 tool rounds (6 rounds remaining)');
 
     // 剩余最后 1 轮工具调用时给出更强的收尾提示
     const penultimate = buildStructuredStepMessages(messages, {
@@ -959,7 +959,7 @@ describe('harness optimizations (parallel tools, dedup, context preloader, fallb
       hasTools: true,
     });
     expect(penultimate[8]).toMatchObject({ role: 'user' });
-    expect(penultimate[8]!.content).toContain('仅剩最后 1 轮工具调用');
+    expect(penultimate[8]!.content).toContain('1 tool round remaining');
 
     // 验证 OpenAI 客户端流式提取 reasoning_content 并在下一轮 assistant tool_calls 中原样回传
     const origFetch = globalThis.fetch;
@@ -1010,12 +1010,15 @@ describe('harness optimizations (parallel tools, dedup, context preloader, fallb
     const { TaskRegistry } = await import('../src/services/task-registry.js');
 
     expect(formatToolCallSummary('read_file', '{"path":"src/a.py","startLine":10,"endLine":50}')).toBe(
-      '读取 src/a.py:10-50',
+      'Read src/a.py (lines 10-50)',
     );
     expect(formatToolCallSummary('search_code', '{"query":"expert_buffer","path":"vllm_ascend"}')).toBe(
-      '搜索 "expert_buffer"（vllm_ascend）',
+      'Search "expert_buffer" in vllm_ascend',
     );
-    expect(formatToolCallSummary('git_show_base', '{"path":"src/a.py"}')).toBe('对比基线 src/a.py');
+    expect(formatToolCallSummary('git_show_base', '{"path":"src/a.py"}')).toBe('Git base src/a.py');
+    expect(formatToolCallSummary('read_file', '{"path":"src/a.py","startLine":10,"endLine":50}', 'zh')).toBe(
+      '读取 src/a.py:10-50',
+    );
 
     const events: Array<Record<string, unknown>> = [];
     let stepCalls = 0;
@@ -1050,7 +1053,7 @@ describe('harness optimizations (parallel tools, dedup, context preloader, fallb
     });
     expect(res.data).toEqual({ ok: true });
     expect(res.trace.steps).toBe(2);
-    expect(res.trace.toolCalls).toEqual(['读取 src/a.py:1-40']);
+    expect(res.trace.toolCalls).toEqual(['Read src/a.py (lines 1-40)']);
     expect(res.trace.thinkingPreview).toContain('确认没有越界风险');
     expect(events.some((e) => e['type'] === 'reasoning_delta' && e['reset'] === true)).toBe(true);
 
@@ -1121,5 +1124,52 @@ describe('harness optimizations (parallel tools, dedup, context preloader, fallb
 
     reg.publish(task, { type: 'text_delta', taskId: task.taskId, delta: '部分回答' });
     expect(reg.listByScope('repo1:42')[0]!.latestContent).toBe('部分回答');
+  });
+
+  it('composes modular system prompts with independent thinking, answer, and review languages', async () => {
+    const { buildLanguagePolicyBlock, composeSystemPrompt } = await import(
+      '../src/agent/prompt-composer.js'
+    );
+
+    const discussPolicy = buildLanguagePolicyBlock({
+      taskKind: 'comment_discuss',
+      aiLanguages: { thinkingLang: 'en', answerLang: 'zh', reviewLang: 'en' },
+    });
+    expect(discussPolicy).toContain(
+      'Thinking / Reasoning language: Conduct your internal reasoning and step-by-step analysis in English.',
+    );
+    expect(discussPolicy).toContain(
+      'Discussion reply language: Write your conversational analysis and reply to the reviewer strictly in Simplified Chinese',
+    );
+    expect(discussPolicy).toContain(
+      'Suggested revision language: If you emit a <suggested_revision> block, write its JSON "title" and "body" fields strictly in English',
+    );
+
+    const reviewPolicy = buildLanguagePolicyBlock({
+      taskKind: 'pr_review',
+      aiLanguages: { thinkingLang: 'auto', answerLang: 'zh', reviewLang: 'en' },
+    });
+    expect(reviewPolicy).toContain('step-by-step analysis in English.');
+    expect(reviewPolicy).toContain("Review comment language: Write every review comment's title and body");
+
+    const explainPolicy = buildLanguagePolicyBlock({
+      taskKind: 'file_explanation',
+      aiLanguages: { thinkingLang: 'auto', answerLang: 'zh', reviewLang: 'en' },
+    });
+    expect(explainPolicy).toContain('step-by-step analysis in Simplified Chinese');
+    expect(explainPolicy).toContain(
+      "Walkthrough output language: Write every block's title, content, and meaning strictly in Simplified Chinese",
+    );
+
+    const composed = composeSystemPrompt({
+      roleAndRules: 'Custom review rules',
+      languagePolicy: reviewPolicy,
+      executionPolicy: 'Parallel tool use',
+      outputContract: 'Raw JSON only',
+    });
+    expect(composed).toContain('Custom review rules');
+    expect(composed).toContain('## Language Policy (STRICT)');
+    expect(composed).toContain('## Execution & Efficiency Policy');
+    expect(composed).toContain('## Output Contract (STRICT)');
   });
 });

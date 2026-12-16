@@ -40,7 +40,7 @@ export interface SyncPrResult {
  */
 export async function syncPrWorktree(opts: SyncPrOptions): Promise<SyncPrResult> {
   const repo = getRepo(opts.repoId);
-  if (!repo) throw notFoundError('仓库不存在');
+  if (!repo) throw notFoundError('Repository not found');
   const settings = getSettings();
   const token = (await resolveGithubTokenWithFallback(settings.githubAuthMode)).token;
 
@@ -67,7 +67,7 @@ export async function syncPrWorktree(opts: SyncPrOptions): Promise<SyncPrResult>
       additions: remotePr.additions,
       deletions: remotePr.deletions,
     }) ?? null;
-  if (!prRow) throw notFoundError('PR 记录创建失败');
+  if (!prRow) throw notFoundError('Failed to create pull request record');
   const oldHeadSha = prRow.worktreeHeadSha;
 
   // 2. Bare Repo + Worktree 同步
@@ -83,6 +83,7 @@ export async function syncPrWorktree(opts: SyncPrOptions): Promise<SyncPrResult>
       baseRef: remotePr.baseRef,
       token,
       signal: opts.signal,
+      uiLang: settings.uiLang,
     },
     opts.onProgress,
   );

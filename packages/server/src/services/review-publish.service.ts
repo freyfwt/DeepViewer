@@ -33,31 +33,31 @@ export async function publishPrReview(
   input: PublishInput,
 ): Promise<PublishResult> {
   const repo = getRepo(repoId);
-  if (!repo) throw notFoundError('仓库不存在');
+  if (!repo) throw notFoundError('Repository not found');
   const prRow = requirePrByNumber(repoId, prNumber);
 
   const settings = getSettings();
   if (!prRow.worktreeHeadSha) {
-    throw new AppError(400, 'VALIDATION_ERROR', '本地 Worktree 尚未就绪，请先同步 PR');
+    throw new AppError(400, 'VALIDATION_ERROR', 'Local worktree is not ready yet; please sync the PR first');
   }
 
   const comments = [];
   for (const id of input.commentIds) {
     const comment = getCommentById(id);
-    if (!comment) throw notFoundError(`检视意见 ${id} 不存在`);
-    if (comment.prId !== prRow.id) throw validationError('检视意见不属于当前 PR');
+    if (!comment) throw notFoundError(`Review comment ${id} not found`);
+    if (comment.prId !== prRow.id) throw validationError('Review comment does not belong to this PR');
     if (comment.isOutdated) {
-      throw validationError(`意见「${comment.title}」已过期（行号在新 Diff 中失效），不能发布`);
+      throw validationError(`Comment "${comment.title}" is outdated (line anchor is invalid in the latest diff) and cannot be published`);
     }
     if (comment.publishedReviewId) {
-      throw validationError(`意见「${comment.title}」已发布过，不能重复发布`);
+      throw validationError(`Comment "${comment.title}" has already been published and cannot be published again`);
     }
     comments.push(comment);
   }
 
-  // REQUEST_CHANGES 前置校验：总结与行内评论至少一项非空
+  // REQUEST_CHANGES pre-check: at least summaryBody or one inline comment is required
   if (input.event === 'REQUEST_CHANGES' && !(input.summaryBody ?? '').trim() && comments.length === 0) {
-    throw validationError('Request Changes 必须包含总评或至少一条行内评论');
+    throw validationError('Request Changes requires a summary body or at least one inline comment');
   }
 
   // 行号最终纠偏：重新解析当前 Diff

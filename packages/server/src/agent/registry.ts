@@ -14,12 +14,12 @@ export function getAgentProvider(kind: AgentProviderKind): AgentProvider {
       throw new AppError(
         400,
         'NOT_IMPLEMENTED',
-        `Agent 类型 ${kind} 将在 v0.2 支持，当前请使用内置 LLM Agent（builtin_llm）`,
+        `Agent type "${kind}" will be supported in v0.2. Please use the built-in LLM agent (builtin_llm) for now.`,
       );
     default: {
       const exhaustive: never = kind;
       void exhaustive;
-      throw new AppError(400, 'VALIDATION_ERROR', '未知 Agent Provider 类型');
+      throw new AppError(400, 'VALIDATION_ERROR', 'Unknown agent provider type');
     }
   }
 }

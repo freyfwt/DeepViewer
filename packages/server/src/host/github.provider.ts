@@ -125,7 +125,7 @@ export function createGithubProvider(
       throw new AppError(
         401,
         'GITHUB_AUTH_REQUIRED',
-        '请先在设置页配置 GitHub Token 或登录 gh CLI',
+        'Please configure a GitHub Token in Settings or sign in with gh CLI first',
       );
     }
     const client = octokitFactory(auth.token);
@@ -287,12 +287,12 @@ export function createGithubProvider(
       return withOctokit(async (client) => {
         const { owner, repo, prNumber, commitId, event, body, comments } = input;
 
-        // REQUEST_CHANGES 前置校验：body 与 comments 至少一项非空
+        // REQUEST_CHANGES pre-check: at least body or one inline comment is required
         if (event === 'REQUEST_CHANGES' && !(body ?? '').trim() && comments.length === 0) {
           throw new AppError(
             400,
             'VALIDATION_ERROR',
-            'Request Changes 必须包含总评或至少一条行内评论',
+            'Request Changes requires a summary body or at least one inline comment',
           );
         }
 
@@ -343,12 +343,14 @@ function mapGithubError(err: unknown): AppError {
   if (err instanceof AppError) return err;
   const status = (err as { status?: number; response?: { status?: number } })?.status
     ?? (err as { response?: { status?: number } })?.response?.status;
-  const message = ((err as Error)?.message ?? 'GitHub API 请求失败').slice(0, 500);
+  const message = ((err as Error)?.message ?? 'GitHub API request failed').slice(0, 500);
   if (status === 401 || status === 403 || status === 404) {
     return new AppError(
       status === 404 ? 404 : 401,
       status === 404 ? 'NOT_FOUND' : 'GITHUB_AUTH_REQUIRED',
-      status === 404 ? '仓库或资源不存在（或无权限访问）' : 'GitHub 认证失败或权限不足，请检查 Token',
+      status === 404
+        ? 'Repository or resource not found (or access denied)'
+        : 'GitHub authentication failed or insufficient permissions; please check your token',
       undefined,
     );
   }
@@ -359,7 +361,7 @@ function mapGithubError(err: unknown): AppError {
     const detail = Array.isArray(ghErrors)
       ? ghErrors.map((e) => e?.message ?? JSON.stringify(e)).join('; ')
       : message;
-    return new AppError(502, 'GITHUB_API_ERROR', `GitHub 拒绝了请求（422）：${detail}`);
+    return new AppError(502, 'GITHUB_API_ERROR', `GitHub rejected the request (422): ${detail}`);
   }
-  return new AppError(502, 'GITHUB_API_ERROR', `GitHub API 错误：${message}`);
+  return new AppError(502, 'GITHUB_API_ERROR', `GitHub API error: ${message}`);
 }

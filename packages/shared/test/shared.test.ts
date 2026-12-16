@@ -5,6 +5,10 @@ import {
   AppSettingsSchema,
   DEFAULT_IGNORE_PATTERNS,
   DEFAULT_NON_BUSINESS_PATTERNS,
+  DEFAULT_PROMPTS_EN,
+  DEFAULT_PROMPTS_ZH,
+  getDefaultPrompts,
+  isDefaultPromptValue,
 } from '../src/index.js';
 
 describe('parsePrReference', () => {
@@ -95,12 +99,21 @@ describe('AppSettingsSchema', () => {
         reviewSummaryPrompt: 'd',
       },
     });
+    expect(settings.uiLang).toBe('en');
     expect(settings.cacheRetentionDays).toBe(14);
     expect(settings.githubAuthMode).toBe('none');
     expect(settings.hasGithubPat).toBe(false);
-    expect(settings.defaultSummaryLang).toBe('zh');
+    expect(settings.defaultSummaryLang).toBe('en');
     expect(settings.defaultExplainProviderId).toBeNull();
     expect(settings.defaultReviewProviderId).toBeNull();
+  });
+
+  it('provides English and Chinese default prompts with helper checks', () => {
+    expect(getDefaultPrompts('en')).toEqual(DEFAULT_PROMPTS_EN);
+    expect(getDefaultPrompts('zh')).toEqual(DEFAULT_PROMPTS_ZH);
+    expect(isDefaultPromptValue('reviewPrompt', DEFAULT_PROMPTS_EN.reviewPrompt)).toBe(true);
+    expect(isDefaultPromptValue('reviewPrompt', DEFAULT_PROMPTS_ZH.reviewPrompt)).toBe(true);
+    expect(isDefaultPromptValue('reviewPrompt', 'custom prompt')).toBe(false);
   });
 
   it('rejects invalid cacheRetentionDays', () => {

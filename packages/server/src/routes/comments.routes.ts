@@ -38,7 +38,7 @@ export const commentsRoutes = new Hono();
 
 function loadRepo(repoId: string) {
   const repo = getRepo(repoId);
-  if (!repo) throw notFoundError('仓库不存在');
+  if (!repo) throw notFoundError('Repository not found');
   return repo;
 }
 
@@ -51,7 +51,7 @@ commentsRoutes.post('/api/prs/:repoId/:prNumber/comments', async (c) => {
   const body = await c.req.json().catch(() => null);
   const parsed = CreateManualCommentInputSchema.safeParse(body);
   if (!parsed.success) {
-    throw validationError('检视意见格式不正确', parsed.error.issues);
+    throw validationError('Invalid review comment format', parsed.error.issues);
   }
   const input = parsed.data;
 
@@ -88,10 +88,10 @@ commentsRoutes.patch('/api/comments/:id', async (c) => {
   const body = await c.req.json().catch(() => null);
   const parsed = PatchCommentInputSchema.safeParse(body);
   if (!parsed.success) {
-    throw validationError('编辑内容不正确', parsed.error.issues);
+    throw validationError('Invalid comment update payload', parsed.error.issues);
   }
   const existing = getCommentById(id);
-  if (!existing) throw notFoundError('检视意见不存在');
+  if (!existing) throw notFoundError('Review comment not found');
   return c.json(updateComment(id, parsed.data));
 });
 
@@ -123,7 +123,7 @@ commentsRoutes.post('/api/prs/:repoId/:prNumber/comments/batch-select', async (c
 commentsRoutes.delete('/api/comments/:id', (c) => {
   const id = c.req.param('id');
   const existing = getCommentById(id);
-  if (!existing) throw notFoundError('检视意见不存在');
+  if (!existing) throw notFoundError('Review comment not found');
   deleteComment(id);
   return c.json({ deleted: true });
 });
@@ -133,7 +133,7 @@ commentsRoutes.delete('/api/comments/:id', (c) => {
 commentsRoutes.get('/api/comments/:id/threads', (c) => {
   const id = c.req.param('id');
   const existing = getCommentById(id);
-  if (!existing) throw notFoundError('检视意见不存在');
+  if (!existing) throw notFoundError('Review comment not found');
   return c.json(listThreads(id));
 });
 
@@ -145,20 +145,21 @@ const discussBodySchema = z.object({
 commentsRoutes.post('/api/comments/:id/discuss', async (c) => {
   const id = c.req.param('id');
   const comment = getCommentById(id);
-  if (!comment) throw notFoundError('检视意见不存在');
+  if (!comment) throw notFoundError('Review comment not found');
   const body = await c.req.json().catch(() => null);
   const parsed = discussBodySchema.safeParse(body);
-  if (!parsed.success) throw validationError('message 不能为空', parsed.error.issues);
+  if (!parsed.success) throw validationError('message must not be empty', parsed.error.issues);
 
   return runSseTask(
     c,
     'discuss',
     async ({ signal, emit, taskId }) => {
     const settings = getSettings();
+    const isZh = settings.uiLang === 'zh';
     const fallbackId = parsed.data.providerId ?? settings.defaultReviewProviderId ?? listProviders()[0]?.id ?? '';
     const providerResolved = resolveProviderWithKey(fallbackId);
     if (!providerResolved) {
-      throw new AppError(400, 'LLM_PROVIDER_NOT_CONFIGURED', '尚未配置检视/讨论模型');
+      throw new AppError(400, 'LLM_PROVIDER_NOT_CONFIGURED', 'No review/discussion AI model is configured yet');
     }
     const providerConfig: ResolvedProviderConfig = {
       ...providerResolved.config,
@@ -209,7 +210,7 @@ commentsRoutes.post('/api/comments/:id/discuss', async (c) => {
         const partial = addThreadMsg({
           commentId: comment.id,
           role: 'assistant',
-          content: `${content.trim()}\n\n_（已手动中断）_`,
+          content: `${content.trim()}\n\n_${isZh ? '（已手动中断）' : '(Interrupted by user)'}_`,
           suggestedRevision: null,
           toolTraces,
         });
@@ -240,7 +241,7 @@ commentsRoutes.get('/api/prs/:repoId/:prNumber/context-threads', (c) => {
   const targetTypeParsed = ContextDiscussionTargetTypeSchema.safeParse(c.req.query('targetType'));
   const targetKey = (c.req.query('targetKey') ?? '').trim();
   if (!targetTypeParsed.success || !targetKey) {
-    throw validationError('缺少合法的 targetType 或 targetKey');
+    throw validationError('Missing valid targetType or targetKey');
   }
   const activeSha = prRow.worktreeHeadSha ?? prRow.headSha;
   return c.json(listContextThreads(prRow.id, activeSha, targetTypeParsed.data, targetKey));
@@ -262,7 +263,7 @@ commentsRoutes.post('/api/prs/:repoId/:prNumber/context-discuss', async (c) => {
   const prRow = requirePrByNumber(repo.id, prNumber);
   const body = await c.req.json().catch(() => null);
   const parsed = contextDiscussBodySchema.safeParse(body);
-  if (!parsed.success) throw validationError('讨论请求参数不正确', parsed.error.issues);
+  if (!parsed.success) throw validationError('Invalid discussion request parameters', parsed.error.issues);
 
   const { targetType, targetKey, filePath, blockId, block, message, providerId } = parsed.data;
   const activeSha = prRow.worktreeHeadSha ?? prRow.headSha;
@@ -272,6 +273,7 @@ commentsRoutes.post('/api/prs/:repoId/:prNumber/context-discuss', async (c) => {
     'discuss',
     async ({ signal, emit, taskId }) => {
     const settings = getSettings();
+    const isZh = settings.uiLang === 'zh';
     const fallbackId =
       providerId ??
       (targetType === 'explanation'
@@ -281,7 +283,7 @@ commentsRoutes.post('/api/prs/:repoId/:prNumber/context-discuss', async (c) => {
       '';
     const providerResolved = resolveProviderWithKey(fallbackId);
     if (!providerResolved) {
-      throw new AppError(400, 'LLM_PROVIDER_NOT_CONFIGURED', '尚未配置 AI 模型');
+      throw new AppError(400, 'LLM_PROVIDER_NOT_CONFIGURED', 'No AI model provider is configured yet');
     }
     const providerConfig: ResolvedProviderConfig = {
       ...providerResolved.config,
@@ -361,7 +363,7 @@ commentsRoutes.post('/api/prs/:repoId/:prNumber/context-discuss', async (c) => {
           targetType,
           targetKey,
           role: 'assistant',
-          content: `${content.trim()}\n\n_（已手动中断）_`,
+          content: `${content.trim()}\n\n_${isZh ? '（已手动中断）' : '(Interrupted by user)'}_`,
           suggestedComment: null,
           toolTraces,
         });
@@ -407,14 +409,14 @@ commentsRoutes.post('/api/prs/:repoId/:prNumber/summarize-review', async (c) => 
   const prRow = requirePrByNumber(repo.id, prNumber);
   const body = await c.req.json().catch(() => ({}));
   const parsed = summarizeBodySchema.safeParse(body);
-  if (!parsed.success) throw validationError('参数不正确', parsed.error.issues);
+  if (!parsed.success) throw validationError('Invalid request parameters', parsed.error.issues);
 
   return runSseTask(c, 'reviewSummary', async ({ signal, emit, taskId }) => {
     const settings = getSettings();
     const fallbackId = parsed.data.providerId ?? settings.defaultReviewProviderId ?? listProviders()[0]?.id ?? '';
     const providerResolved = resolveProviderWithKey(fallbackId);
     if (!providerResolved) {
-      throw new AppError(400, 'LLM_PROVIDER_NOT_CONFIGURED', '尚未配置检视/讨论模型');
+      throw new AppError(400, 'LLM_PROVIDER_NOT_CONFIGURED', 'No review/discussion AI model is configured yet');
     }
     const providerConfig: ResolvedProviderConfig = {
       ...providerResolved.config,
@@ -432,7 +434,7 @@ commentsRoutes.post('/api/prs/:repoId/:prNumber/summarize-review', async (c) => 
       throw new AppError(
         400,
         'VALIDATION_ERROR',
-        '当前没有已勾选的检视意见（若要无意见直接批准，可先将结论切换为 Approve 再生成总结）',
+        'No review comments are selected for publishing (to approve without inline comments, switch the verdict to Approve first)',
       );
     }
 
@@ -515,7 +517,7 @@ commentsRoutes.put('/api/prs/:repoId/:prNumber/draft-summary', async (c) => {
   const body = await c.req.json().catch(() => null);
   const parsed = draftSummaryBodySchema.safeParse(body);
   if (!parsed.success) {
-    throw validationError('summaryBody 必须为字符串', parsed.error.issues);
+    throw validationError('summaryBody must be a string', parsed.error.issues);
   }
   saveDraftSummary(prRow.id, prRow.headSha, parsed.data.summaryBody, parsed.data.eventType);
   return c.json({ summaryBody: parsed.data.summaryBody, eventType: parsed.data.eventType ?? null });
@@ -529,7 +531,7 @@ commentsRoutes.post('/api/prs/:repoId/:prNumber/publish-review', async (c) => {
   const body = await c.req.json().catch(() => null);
   const parsed = PublishReviewInputSchema.safeParse(body);
   if (!parsed.success) {
-    throw validationError('发布参数不正确', parsed.error.issues);
+    throw validationError('Invalid publish review parameters', parsed.error.issues);
   }
   const result = await publishPrReview(repoId, prNumber, parsed.data);
   return c.json(result);
@@ -553,9 +555,9 @@ function getRepoByPrId(prId: string): { repo: WatchedRepo; pr: PullRequestRow } 
   const pr = getDb().select().from(pullRequests).where(eq(pullRequests.id, prId)).get() as
     | PullRequestRow
     | undefined;
-  if (!pr) throw notFoundError('PR 不存在');
+  if (!pr) throw notFoundError('Pull request not found');
   const repo = getRepo(pr.repoId);
-  if (!repo) throw notFoundError('仓库不存在');
+  if (!repo) throw notFoundError('Repository not found');
   return { repo, pr };
 }
 
@@ -591,6 +593,8 @@ async function buildPrCtx(repo: WatchedRepo, pr: PullRequestRow): Promise<PrCont
     mergeBaseSha,
     headSha: pr.headSha,
     diffFiles,
+    uiLang: settings.uiLang,
+    aiLanguages: settings.aiLanguages,
   };
 }
 

@@ -1,4 +1,5 @@
 import type { SseEvent } from '@deepviewer/shared';
+import { trGlobal } from '../i18n/index.js';
 
 export class ApiError extends Error {
   readonly status: number;
@@ -25,7 +26,14 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
       },
     });
   } catch {
-    throw new ApiError(0, 'NETWORK_ERROR', '无法连接到 DeepViewer 本地后台服务，请重新打开应用或检查服务日志');
+    throw new ApiError(
+      0,
+      'NETWORK_ERROR',
+      trGlobal(
+        'Cannot connect to the local DeepViewer backend service. Please reopen the app or check the server logs.',
+        '无法连接到 DeepViewer 本地后台服务，请重新打开应用或检查服务日志',
+      ),
+    );
   }
   if (!res.ok) {
     let code = 'UNKNOWN';
@@ -168,7 +176,7 @@ export async function consumeSsePost(
     return;
   }
   if (!res.body) {
-    handlers.onError?.(new Error('响应无内容流'));
+    handlers.onError?.(new Error(trGlobal('Response has no readable stream', '响应无内容流')));
     return;
   }
 

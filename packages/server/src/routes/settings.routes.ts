@@ -27,7 +27,7 @@ settingsRoutes.put('/api/settings', async (c) => {
   const body = await c.req.json().catch(() => null);
   const parsed = UpdateSettingsInputSchema.safeParse(body);
   if (!parsed.success) {
-    throw validationError('设置格式不正确', parsed.error.issues);
+    throw validationError('Invalid settings payload', parsed.error.issues);
   }
   const patch = parsed.data;
 
@@ -54,7 +54,7 @@ settingsRoutes.post('/api/system/pick-directory', async (c) => {
 settingsRoutes.post('/api/system/authorize-cache-dir', async (c) => {
   const body = (await c.req.json().catch(() => null)) as { path?: string } | null;
   if (!body?.path || !body.path.trim()) {
-    throw validationError('path 不能为空');
+    throw validationError('path must not be empty');
   }
   const { dir, created } = await elevateCreateDirectoryMac(body.path);
   const settings = updateSettings({ cacheDir: dir });

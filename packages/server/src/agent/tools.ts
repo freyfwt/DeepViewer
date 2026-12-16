@@ -86,7 +86,7 @@ export function createToolExecutor(ctx: ToolContext): ToolExecutor {
     for (let n = startLine; n <= endLine; n += 1) {
       out.push(`L${n}: ${allLines[n - 1] ?? ''}`);
     }
-    state.lastSummary = `read_file ${relPath}:${startLine}-${endLine}`;
+    state.lastSummary = `Read ${relPath} (lines ${startLine}-${endLine})`;
     return truncate(out.join('\n'));
   }
 
@@ -149,7 +149,7 @@ export function createToolExecutor(ctx: ToolContext): ToolExecutor {
       }
     }
     if (lines.length === 0) return 'No matches found.';
-    state.lastSummary = `search_code "${query.slice(0, 60)}" (${Math.min(lines.length, maxResults)} hits)`;
+    state.lastSummary = `Search "${query.slice(0, 60)}"${glob ? ` in ${glob}` : ''} (${Math.min(lines.length, maxResults)} hits)`;
     return truncate(lines.slice(0, maxResults).join('\n'));
   }
 
@@ -175,7 +175,7 @@ export function createToolExecutor(ctx: ToolContext): ToolExecutor {
       }
     };
     walk(rootAbs, 1);
-    state.lastSummary = `list_dir ${relPath} (depth ${depth})`;
+    state.lastSummary = `List dir ${relPath} (depth ${depth})`;
     return truncate(out.join('\n') || '(empty)');
   }
 
@@ -185,7 +185,7 @@ export function createToolExecutor(ctx: ToolContext): ToolExecutor {
     const res = await runGit(['-C', ctx.worktreeDir, 'ls-files'], { timeoutMs: 30_000, signal });
     const all = res.stdout.split('\n').filter(Boolean);
     const matched = all.filter((f) => minimatch(f, pattern, { dot: true })).slice(0, 100);
-    state.lastSummary = `find_files "${pattern}" (${matched.length})`;
+    state.lastSummary = `Find files "${pattern}" (${matched.length})`;
     return truncate(matched.join('\n') || '(no match)');
   }
 
@@ -209,7 +209,7 @@ export function createToolExecutor(ctx: ToolContext): ToolExecutor {
     for (let n = startLine; n <= endLine; n += 1) {
       out.push(`L${n}: ${allLines[n - 1] ?? ''}`);
     }
-    state.lastSummary = `git_show_base ${relPath}:${startLine}-${endLine}`;
+    state.lastSummary = `Git base ${relPath}:${startLine}-${endLine}`;
     return truncate(out.join('\n') || '(empty file)');
   }
 
@@ -253,7 +253,7 @@ export function createToolExecutor(ctx: ToolContext): ToolExecutor {
         continue;
       }
     }
-    state.lastSummary = `git_blame ${relPath}:${startLine}-${endLine}`;
+    state.lastSummary = `Git blame ${relPath}:${startLine}-${endLine}`;
     return truncate(out.join('\n'));
   }
 
@@ -273,25 +273,26 @@ export function createToolExecutor(ctx: ToolContext): ToolExecutor {
     {
       name: 'read_file',
       description:
-        '读取仓库任意文件的指定行区间（1-based，单次最多 300 行），每行带 L<n>: 行号前缀。用于跨文件追踪调用方与类型定义。',
+        'Read a specified line range of any file in the repository (1-based, up to 300 lines per call), with L<n>: line prefixes. Use to trace callers and type definitions across files.',
       parameters: {
         type: 'object',
         properties: {
-          path: { type: 'string', description: '仓库内相对路径' },
-          startLine: { type: 'integer', description: '起始行，默认 1' },
-          endLine: { type: 'integer', description: '结束行，默认 startLine+199' },
+          path: { type: 'string', description: 'Repository-relative file path' },
+          startLine: { type: 'integer', description: 'Start line number (default 1)' },
+          endLine: { type: 'integer', description: 'End line number (default startLine+199)' },
         },
         required: ['path'],
       },
     },
     {
       name: 'search_code',
-      description: '在全仓检索符号定义、调用方、配置项。默认按字面量匹配，isRegex=true 时按正则。',
+      description:
+        'Search symbol definitions, callers, or config entries across the repository. Literal match by default; regex when isRegex=true.',
       parameters: {
         type: 'object',
         properties: {
           query: { type: 'string' },
-          glob: { type: 'string', description: '可选文件 glob 过滤，如 "src/**/*.ts"' },
+          glob: { type: 'string', description: 'Optional file glob filter, e.g. "src/**/*.ts"' },
           isRegex: { type: 'boolean', default: false },
           maxResults: { type: 'integer', default: 40 },
         },
@@ -300,7 +301,8 @@ export function createToolExecutor(ctx: ToolContext): ToolExecutor {
     },
     {
       name: 'list_dir',
-      description: '递归列出目录结构（自动跳过 .git/node_modules 等），最多 200 项。',
+      description:
+        'Recursively list directory entries (automatically skips .git/node_modules/etc.), up to 200 items.',
       parameters: {
         type: 'object',
         properties: {
@@ -311,7 +313,7 @@ export function createToolExecutor(ctx: ToolContext): ToolExecutor {
     },
     {
       name: 'find_files',
-      description: '按 glob 在仓库内查找文件（如 "**/*.test.ts"），最多 100 项。',
+      description: 'Find files in the repository matching a glob pattern (e.g. "**/*.test.ts"), up to 100 items.',
       parameters: {
         type: 'object',
         properties: { pattern: { type: 'string' } },
@@ -320,7 +322,7 @@ export function createToolExecutor(ctx: ToolContext): ToolExecutor {
     },
     {
       name: 'git_show_base',
-      description: '读取某文件在 PR base（改动前）的旧版本内容指定行区间。',
+      description: 'Read a line range of a file at the PR merge-base (before changes).',
       parameters: {
         type: 'object',
         properties: {
@@ -333,7 +335,7 @@ export function createToolExecutor(ctx: ToolContext): ToolExecutor {
     },
     {
       name: 'git_blame',
-      description: '查看某文件某行区间（≤80 行）的历史提交背景（sha/作者/日期/代码）。',
+      description: 'Inspect commit history (sha/author/date/code) for a line range (<= 80 lines) in a file.',
       parameters: {
         type: 'object',
         properties: {
@@ -369,8 +371,8 @@ export function createToolExecutor(ctx: ToolContext): ToolExecutor {
   };
 }
 
-/** 生成供 pr_review 使用的合法行号范围提示文本 */
+/** Format legal line ranges for pr_review prompts */
 export function describeLegalLines(file: DiffFile): string {
-  const fmt = (arr: number[]) => (arr.length > 0 ? `${arr[0]}-${arr[arr.length - 1]}` : '无');
-  return `${file.path}（LEFT: ${fmt(file.legalLeftLines)}；RIGHT: ${fmt(file.legalRightLines)}）`;
+  const fmt = (arr: number[]) => (arr.length > 0 ? `${arr[0]}-${arr[arr.length - 1]}` : 'none');
+  return `${file.path} (LEFT: ${fmt(file.legalLeftLines)}; RIGHT: ${fmt(file.legalRightLines)})`;
 }

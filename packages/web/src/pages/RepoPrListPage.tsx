@@ -5,10 +5,12 @@ import { GitPullRequest, Lock, Search } from 'lucide-react';
 import type { AnalyzedPrItem, PrListItem } from '@deepviewer/shared';
 import { api } from '../lib/api.js';
 import { qk } from '../lib/query-keys.js';
+import { formatDateTime, useI18n } from '../i18n/index.js';
 
 type StateFilter = 'open' | 'closed' | 'all' | 'analyzed';
 
 export function RepoPrListPage() {
+  const { lang, tr } = useI18n();
   const { repoId } = useParams<{ repoId: string }>();
   const navigate = useNavigate();
   const [state, setState] = useState<StateFilter>('open');
@@ -75,7 +77,7 @@ export function RepoPrListPage() {
                   ? 'Closed'
                   : s === 'all'
                     ? 'All'
-                    : `已分析${(analyzedQuery.data?.items.length ?? 0) > 0 ? ` (${analyzedQuery.data!.items.length})` : ''}`}
+                    : `${tr('Analyzed', '已分析')}${(analyzedQuery.data?.items.length ?? 0) > 0 ? ` (${analyzedQuery.data!.items.length})` : ''}`}
             </button>
           ))}
         </div>
@@ -87,7 +89,7 @@ export function RepoPrListPage() {
               onChange={(e) => setReviewRequested(e.target.checked)}
               className="accent-[#3b62d9]"
             />
-            仅看请求我 Review
+            {tr('Review requested', '仅看请求我 Review')}
           </label>
         )}
         <div className="relative ml-auto w-64">
@@ -95,7 +97,7 @@ export function RepoPrListPage() {
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="搜索 PR 号 / 标题 / 作者"
+            placeholder={tr('Search PR # / title / author', '搜索 PR 号 / 标题 / 作者')}
             className="w-full rounded-md border border-[#2a3247] bg-[#0f1420] py-1.5 pl-8 pr-3 text-[13px] outline-none placeholder:text-slate-600 focus:border-[#4a6dd6]"
           />
         </div>
@@ -107,29 +109,31 @@ export function RepoPrListPage() {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === 'Enter') jumpToPr();
             }}
-            placeholder="PR 号直达"
+            placeholder={tr('Jump to PR #', 'PR 号直达')}
             className="w-28 rounded-md border border-[#2a3247] bg-[#0f1420] px-2.5 py-1.5 text-[13px] outline-none placeholder:text-slate-600 focus:border-[#4a6dd6]"
           />
           <button
             onClick={jumpToPr}
             className="rounded-md bg-[#3b62d9] px-3 py-1.5 text-[13px] text-white hover:bg-[#4a72e8]"
           >
-            跳转
+            {tr('Go', '跳转')}
           </button>
         </div>
       </div>
 
-      {/* PR 列表 */}
+      {/* PR List */}
       <div className="min-h-0 flex-1 overflow-y-auto p-4">
-        {activeLoading && <p className="py-10 text-center text-sm text-slate-500">加载中...</p>}
+        {activeLoading && <p className="py-10 text-center text-sm text-slate-500">{tr('Loading...', '加载中...')}</p>}
         {Boolean(activeError) && (
           <p className="py-10 text-center text-sm text-red-400">
-            加载失败：{(activeError as Error).message}
+            {tr('Failed to load: {message}', '加载失败：{message}', { message: (activeError as Error).message })}
           </p>
         )}
         {items.length === 0 && !activeLoading && (
           <p className="py-10 text-center text-sm text-slate-500">
-            {state === 'analyzed' ? '该仓库下暂无已分析的 PR' : '暂无 PR'}
+            {state === 'analyzed'
+              ? tr('No analyzed PRs in this repository yet', '该仓库下暂无已分析的 PR')
+              : tr('No pull requests found', '暂无 PR')}
           </p>
         )}
         <div className="space-y-2">
@@ -142,7 +146,13 @@ export function RepoPrListPage() {
               <div className="flex items-start gap-3">
                 <GitPullRequest
                   className={`mt-0.5 h-4 w-4 shrink-0 ${
-                    item.state === 'merged' ? 'text-purple-400' : item.state === 'closed' ? 'text-red-400' : 'text-emerald-500'
+                    item.state === 'merged'
+                      ? 'text-purple-400'
+                      : item.state === 'closed'
+                        ? 'text-red-400'
+                        : item.isDraft
+                          ? 'text-slate-400'
+                          : 'text-emerald-500'
                   }`}
                 />
                 <div className="min-w-0 flex-1">
@@ -167,35 +177,53 @@ export function RepoPrListPage() {
                     </span>
                     <span>
                       {item.lastAnalyzedAt
-                        ? `最近分析 ${new Date(item.lastAnalyzedAt).toLocaleString()}`
-                        : `更新于 ${new Date(item.updatedAt).toLocaleString()}`}
+                        ? tr('Last analyzed {time}', '最近分析 {time}', {
+                            time: formatDateTime(item.lastAnalyzedAt, lang),
+                          })
+                        : tr('Updated {time}', '更新于 {time}', {
+                            time: formatDateTime(item.updatedAt, lang),
+                          })}
                     </span>
-                    {/* 本地状态徽章 */}
+                    {/* Local status badges */}
                     {item.localStatus.hasSummary && (
-                      <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-sky-400">已摘要</span>
+                      <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-sky-400">
+                        {tr('Summarized', '已摘要')}
+                      </span>
                     )}
                     {item.localStatus.hasExplanation && (
                       <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-400">
-                        {item.explanationCount ? `已导读 ${item.explanationCount} 文件` : '已导读'}
+                        {item.explanationCount
+                          ? tr('Walkthrough ({count} files)', '已导读 {count} 文件', { count: item.explanationCount })
+                          : tr('Walkthrough', '已导读')}
                       </span>
                     )}
                     {item.localStatus.hasReview && (item.commentCount ?? item.localStatus.pendingCommentCount) === 0 && (
                       <span className="rounded bg-emerald-500/12 px-1.5 py-0.5 text-emerald-400">
-                        {item.reviewedFileCount ? `已检视 ${item.reviewedFileCount} 文件 · 无问题` : '已检视 · 无问题'}
+                        {item.reviewedFileCount
+                          ? tr('Reviewed ({count} files · Clean)', '已检视 {count} 文件 · 无问题', {
+                              count: item.reviewedFileCount,
+                            })
+                          : tr('Reviewed · Clean', '已检视 · 无问题')}
                       </span>
                     )}
                     {(item.commentCount ?? item.localStatus.pendingCommentCount) > 0 && (
                       <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-violet-300">
-                        意见 {item.commentCount ?? item.localStatus.pendingCommentCount} 条
+                        {tr('{count} comments', '意见 {count} 条', {
+                          count: item.commentCount ?? item.localStatus.pendingCommentCount,
+                        })}
                       </span>
                     )}
                     {item.localStatus.selectedCommentCount > 0 && (
                       <span className="rounded bg-[#3b62d9]/20 px-1.5 py-0.5 text-[#8db2ff]">
-                        待发布 {item.localStatus.selectedCommentCount} 条
+                        {tr('{count} selected', '待发布 {count} 条', {
+                          count: item.localStatus.selectedCommentCount,
+                        })}
                       </span>
                     )}
                     {item.localStatus.hasNewCommits && (
-                      <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-400">有新提交</span>
+                      <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-400">
+                        {tr('New commits', '有新提交')}
+                      </span>
                     )}
                   </div>
                 </div>
@@ -205,7 +233,10 @@ export function RepoPrListPage() {
         </div>
         <div className="mt-3 flex items-center justify-center gap-3 text-xs text-slate-600">
           <Lock className="h-3 w-3" />
-          列表数据实时来自 GitHub；徽章来自本地 SQLite 分析状态
+          {tr(
+            'List data is fetched live from GitHub; badges come from local SQLite analysis state',
+            '列表数据实时来自 GitHub；徽章来自本地 SQLite 分析状态',
+          )}
         </div>
       </div>
     </div>

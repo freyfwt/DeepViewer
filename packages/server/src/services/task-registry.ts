@@ -2,7 +2,16 @@ import { nanoid } from 'nanoid';
 import type { Context } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import type { SseEvent, TaskTraceEntry } from '@deepviewer/shared';
+import { getSettings } from '../db/repositories/settings.repo.js';
 import { AppError } from '../errors.js';
+
+function isZhUi(): boolean {
+  try {
+    return getSettings().uiLang === 'zh';
+  } catch {
+    return false;
+  }
+}
 
 const MAX_TASK_TRACES = 80;
 const MAX_REASONING_BUFFER = 2_400;
@@ -67,7 +76,7 @@ export class TaskRegistry {
       kind,
       scopeKey,
       controller,
-      message: '任务已启动...',
+      message: isZhUi() ? '任务已启动...' : 'Task started...',
       current: 0,
       total: 0,
       startedAt: Date.now(),
@@ -371,11 +380,12 @@ export function runSseTask(
     void (async () => {
       try {
         const ret = await drive({ taskId: task.taskId, signal: task.controller.signal, emit });
-        const summary = ret?.summary || task.message || '任务已完成';
+        const isZh = isZhUi();
+        const summary = ret?.summary || task.message || (isZh ? '任务已完成' : 'Task completed');
         taskRegistry.recordOutcome(
           task,
           task.controller.signal.aborted ? 'cancelled' : 'done',
-          task.controller.signal.aborted ? '任务已取消' : summary,
+          task.controller.signal.aborted ? (isZh ? '任务已取消' : 'Task cancelled') : summary,
         );
         taskRegistry.publish(task, { type: 'done', taskId: task.taskId, stats: ret?.stats });
       } catch (err) {
@@ -383,7 +393,7 @@ export function runSseTask(
         const message =
           err instanceof AppError
             ? err.message
-            : ((err as Error)?.message ?? '任务执行失败');
+            : ((err as Error)?.message ?? (isZhUi() ? '任务执行失败' : 'Task execution failed'));
         const cancelled = code === 'TASK_ABORTED' || task.controller.signal.aborted;
         taskRegistry.recordOutcome(task, cancelled ? 'cancelled' : 'error', message);
         taskRegistry.publish(task, { type: 'error', taskId: task.taskId, code, message });

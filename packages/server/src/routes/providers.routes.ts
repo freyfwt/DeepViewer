@@ -21,11 +21,11 @@ providersRoutes.post('/api/providers', async (c) => {
   const body = await c.req.json().catch(() => null);
   const parsed = UpsertProviderInputSchema.safeParse(body);
   if (!parsed.success) {
-    throw validationError('Provider 配置不正确', parsed.error.issues);
+    throw validationError('Invalid provider configuration', parsed.error.issues);
   }
   const input = parsed.data;
   if (!input.apiKey || !input.apiKey.trim()) {
-    throw validationError('新建 Provider 必须提供 apiKey（本地 Ollama 可传 "ollama"）');
+    throw validationError('apiKey is required when creating a provider (pass "ollama" for local Ollama)');
   }
   const config = createProvider({ ...input, apiKey: input.apiKey });
   return c.json(config, 201);
@@ -36,17 +36,17 @@ providersRoutes.put('/api/providers/:id', async (c) => {
   const body = await c.req.json().catch(() => null);
   const parsed = UpsertProviderInputSchema.partial().safeParse(body);
   if (!parsed.success) {
-    throw validationError('Provider 配置不正确', parsed.error.issues);
+    throw validationError('Invalid provider configuration', parsed.error.issues);
   }
   const existing = getProviderConfig(id);
-  if (!existing) throw notFoundError('Provider 不存在');
+  if (!existing) throw notFoundError('Provider not found');
   return c.json(updateProvider(id, parsed.data));
 });
 
 providersRoutes.delete('/api/providers/:id', (c) => {
   const id = c.req.param('id');
   const existing = getProviderConfig(id);
-  if (!existing) throw notFoundError('Provider 不存在');
+  if (!existing) throw notFoundError('Provider not found');
   deleteProvider(id);
   return c.json({ deleted: true });
 });
@@ -54,7 +54,7 @@ providersRoutes.delete('/api/providers/:id', (c) => {
 providersRoutes.post('/api/providers/:id/test', async (c) => {
   const id = c.req.param('id');
   const resolved = resolveProviderWithKey(id);
-  if (!resolved) throw notFoundError('Provider 不存在');
+  if (!resolved) throw notFoundError('Provider not found');
   const started = Date.now();
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 30_000);
@@ -76,7 +76,7 @@ providersRoutes.post('/api/providers/:id/test', async (c) => {
     return c.json({
       ok: false,
       latencyMs: Date.now() - started,
-      message: (err as Error).message ?? '连接失败',
+      message: (err as Error).message ?? 'Connection failed',
     });
   } finally {
     clearTimeout(timeout);

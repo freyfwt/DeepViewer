@@ -30,21 +30,21 @@ export function createApp(opts: CreateAppOptions = {}): Hono {
         {
           error: {
             code: 'VALIDATION_ERROR',
-            message: '请求参数校验失败',
+            message: 'Request validation failed',
             details: err.issues,
           },
         },
         400,
       );
     }
-    // 未捕获异常：脱敏堆栈到 stderr
+    // Uncaught exception: log sanitized stack trace to stderr
     const message = err instanceof Error ? err.message : String(err);
     console.error('[DeepViewer] Internal error:', message, err instanceof Error ? err.stack?.split('\n').slice(0, 6).join('\n') : '');
     return c.json(
       {
         error: {
           code: 'INTERNAL_ERROR',
-          message: '服务器内部错误',
+          message: 'Internal server error',
           details: {},
         },
       },
@@ -54,7 +54,7 @@ export function createApp(opts: CreateAppOptions = {}): Hono {
 
   app.notFound((c) =>
     c.json(
-      { error: { code: 'NOT_FOUND', message: '接口不存在', details: {} } },
+      { error: { code: 'NOT_FOUND', message: 'Endpoint not found', details: {} } },
       404,
     ),
   );

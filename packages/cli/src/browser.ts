@@ -6,7 +6,7 @@ export interface OpenAppWindowOptions {
   preferAppWindow?: boolean;
 }
 
-/** 按平台探测 Chromium 系浏览器可执行路径 */
+/** Detect a Chromium-based browser executable path for the current platform */
 export function detectChromiumPath(): string | null {
   const platform = process.platform;
 
@@ -56,9 +56,9 @@ function whichSync(name: string): boolean {
 }
 
 /**
- * 打开应用窗口：
- * - 找到 Chromium 系浏览器且 preferAppWindow：以 --app=<url> 拉起无地址栏独立窗口；
- * - 否则优雅降级到系统默认浏览器。
+ * Open the application window:
+ * - If a Chromium-based browser is found and preferAppWindow is true, launch a standalone --app=<url> window without an address bar;
+ * - Otherwise fall back gracefully to the system default browser.
  */
 export function openAppWindow(url: string, opts: OpenAppWindowOptions = {}): void {
   const preferAppWindow = opts.preferAppWindow !== false;
@@ -72,7 +72,7 @@ export function openAppWindow(url: string, opts: OpenAppWindowOptions = {}): voi
       }).unref();
       return;
     } catch {
-      // 拉起失败 → 降级默认浏览器
+      // Launch failed; fall back to the default browser
     }
   }
 
@@ -86,6 +86,6 @@ export function openAppWindow(url: string, opts: OpenAppWindowOptions = {}): voi
       spawn('xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
     }
   } catch {
-    console.warn(`请手动在浏览器打开：${url}`);
+    console.warn(`Please open this URL manually in your browser: ${url}`);
   }
 }

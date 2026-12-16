@@ -1,10 +1,19 @@
 import { z } from 'zod';
-import type { AppSettings, PromptsConfig, UpdateSettingsInput } from '@deepviewer/shared';
+import type {
+  AiLanguagesConfig,
+  AppSettings,
+  PromptsConfig,
+  UiLang,
+  UpdateSettingsInput,
+} from '@deepviewer/shared';
 import {
+  AiLanguagesConfigSchema,
   AppSettingsSchema,
+  DEFAULT_AI_LANGUAGES,
   DEFAULT_IGNORE_PATTERNS,
   DEFAULT_NON_BUSINESS_PATTERNS,
-  DEFAULT_PROMPTS,
+  getDefaultPrompts,
+  isDefaultPromptValue,
 } from '@deepviewer/shared';
 import { eq } from 'drizzle-orm';
 import { getDb } from '../client.js';
@@ -55,30 +64,84 @@ export function getSettings(): AppSettings {
   const stored = readAllRaw();
   const hasPat = Boolean(stored[PAT_KEY]);
   delete stored[PAT_KEY];
+  const resolvedUiLang: UiLang = stored['uiLang'] === 'zh' ? 'zh' : 'en';
+  if (stored['defaultSummaryLang'] !== 'en' && stored['defaultSummaryLang'] !== 'zh') {
+    delete stored['defaultSummaryLang'];
+  }
+  const storedAiLangs =
+    stored['aiLanguages'] && typeof stored['aiLanguages'] === 'object'
+      ? (stored['aiLanguages'] as Partial<AiLanguagesConfig>)
+      : undefined;
+  const fallbackSummaryLang =
+    stored['defaultSummaryLang'] === 'zh' ? 'zh' : DEFAULT_AI_LANGUAGES.answerLang;
+  const mergedAiLanguages = AiLanguagesConfigSchema.parse({
+    ...DEFAULT_AI_LANGUAGES,
+    answerLang: fallbackSummaryLang,
+    ...storedAiLangs,
+  });
   const rawMerged: z.input<typeof AppSettingsSchema> = {
+    uiLang: resolvedUiLang,
+    aiLanguages: mergedAiLanguages,
     cacheDir: null,
     ignorePatterns: DEFAULT_IGNORE_PATTERNS,
     nonBusinessPatterns: DEFAULT_NON_BUSINESS_PATTERNS,
-    prompts: { ...DEFAULT_PROMPTS },
+    prompts: getDefaultPrompts(resolvedUiLang),
     ...stored,
   };
-  rawMerged['prompts'] = mergePrompts(stored['prompts'] as Partial<PromptsConfig> | undefined);
+  rawMerged['aiLanguages'] = mergedAiLanguages;
+  rawMerged['defaultSummaryLang'] = mergedAiLanguages.answerLang;
+  rawMerged['prompts'] = mergePrompts(
+    stored['prompts'] as Partial<PromptsConfig> | undefined,
+    resolvedUiLang,
+  );
   const merged = AppSettingsSchema.parse(rawMerged);
   return { ...merged, hasGithubPat: hasPat };
 }
 
-function setPartial(patch: Partial<AppSettings> & { prompts?: Partial<PromptsConfig> }): void {
+function setPartial(
+  patch: Omit<Partial<AppSettings>, 'prompts' | 'aiLanguages'> & {
+    prompts?: Partial<PromptsConfig>;
+    aiLanguages?: Partial<AiLanguagesConfig>;
+  },
+): void {
   const current = getSettings();
   const next: AppSettings = { ...current };
   for (const [key, value] of Object.entries(patch)) {
     if (value === undefined) continue;
-    if (key === 'prompts') continue;
+    if (key === 'prompts' || key === 'aiLanguages') continue;
     (next as unknown as Record<string, unknown>)[key] = value;
+  }
+  if (patch.aiLanguages) {
+    next.aiLanguages = AiLanguagesConfigSchema.parse({
+      ...current.aiLanguages,
+      ...patch.aiLanguages,
+    });
+    if (patch.aiLanguages.answerLang && !patch.defaultSummaryLang) {
+      next.defaultSummaryLang = next.aiLanguages.answerLang;
+    }
+  } else if (patch.defaultSummaryLang) {
+    next.aiLanguages = {
+      ...current.aiLanguages,
+      answerLang: patch.defaultSummaryLang,
+    };
+  }
+  // When switching UI language without explicitly editing prompts, swap untouched built-in default prompts to the target language
+  if (patch.uiLang && patch.uiLang !== current.uiLang && !patch.prompts) {
+    const targetDefaults = getDefaultPrompts(patch.uiLang);
+    const updatedPrompts: PromptsConfig = { ...next.prompts };
+    for (const key of Object.keys(targetDefaults) as Array<keyof PromptsConfig>) {
+      if (isDefaultPromptValue(key, updatedPrompts[key])) {
+        updatedPrompts[key] = targetDefaults[key];
+      }
+    }
+    next.prompts = updatedPrompts;
   }
   if (patch.prompts) {
     next.prompts = partialPrompts(current.prompts, patch.prompts);
   }
   for (const key of [
+    'uiLang',
+    'aiLanguages',
     'cacheDir',
     'cacheRetentionDays',
     'githubAuthMode',
@@ -93,10 +156,10 @@ function setPartial(patch: Partial<AppSettings> & { prompts?: Partial<PromptsCon
   }
 }
 
-/** 更新设置；githubPat 仅写入时传入，空字符串表示清除 */
+/** Update settings; githubPat is write-only and "" clears the stored PAT */
 export function updateSettings(patch: UpdateSettingsInput & { githubPat?: string }): AppSettings {
   const { githubPat, ...rest } = patch;
-  setPartial(rest as Partial<AppSettings> & { prompts?: Partial<PromptsConfig> });
+  setPartial(rest);
   if (githubPat !== undefined) {
     if (githubPat === '') {
       deleteValue(PAT_KEY);
@@ -119,10 +182,10 @@ export function getGithubPat(): string | null {
   }
 }
 
-/** 一键恢复默认提示词；keys 不传时恢复全部 */
+/** Reset prompts to defaults for the active UI language; resets all keys when omitted */
 export function resetPrompts(keys?: string[]): AppSettings {
   const current = getSettings();
-  const defaults: PromptsConfig = { ...DEFAULT_PROMPTS };
+  const defaults: PromptsConfig = getDefaultPrompts(current.uiLang);
   const next: PromptsConfig = { ...current.prompts };
   const targets = keys && keys.length > 0 ? keys : Object.keys(defaults);
   for (const key of targets) {

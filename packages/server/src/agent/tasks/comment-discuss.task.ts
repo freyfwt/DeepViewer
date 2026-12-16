@@ -1,6 +1,7 @@
 import type { AgentInternalEvent, AgentTaskInput, ResolvedProviderConfig } from '../types.js';
 import { runStreamingToolLoop, createLlmClientFor } from '../builtin.provider.js';
 import { createToolExecutor } from '../tools.js';
+import { buildLanguagePolicyBlock, composeSystemPrompt, resolveAiLanguages } from '../prompt-composer.js';
 
 /** 解析助手回复末尾的可选 <suggested_revision> 标记块 */
 export function parseSuggestedRevision(text: string): { title: string; body: string } | null {
@@ -28,6 +29,8 @@ export async function runCommentDiscussTask(
   emit: (event: AgentInternalEvent) => void | Promise<void>,
 ): Promise<void> {
   const { ctx, comment, history, userMessage } = input;
+  const uiLang = ctx.uiLang ?? 'en';
+  const aiLanguages = resolveAiLanguages(ctx);
   const executor = createToolExecutor({
     worktreeDir: ctx.worktreeDir,
     bareDir: ctx.bareDir,
@@ -59,30 +62,34 @@ export async function runCommentDiscussTask(
           .join('\n')}`;
       })
       .filter(Boolean)
-      .join('\n\n') || '（文件级评论，无特定行区间）';
+      .join('\n\n') || '(File-level comment, no specific line range)';
 
-  const system = `你是参与代码评审讨论的资深工程师。用户正在质疑或追问某条检视意见，请基于仓库事实回答（可现场使用只读工具查证调用方、类型定义与历史提交），敢于认错或举证。
-
-回复要求：
-1. 直接、简洁、有证据（引用 文件路径:行号）。
-2. 若讨论得出修改该条意见的结论，在回复末尾附带可选标记块：
+  const system = composeSystemPrompt({
+    roleAndRules:
+      'You are a senior engineer participating in a code review discussion. The reviewer is questioning or following up on a review comment. Answer based on facts from the repository (use read-only tools to verify callers, type definitions, and commit history), and be willing to concede errors or provide concrete evidence. Be direct, concise, and evidence-based (cite filePath:lineNumber).',
+    languagePolicy: buildLanguagePolicyBlock({
+      taskKind: 'comment_discuss',
+      aiLanguages,
+    }),
+    outputContract: `Respond in normal Markdown (do not wrap the entire reply in JSON).
+If the discussion concludes that the review comment should be revised, append this optional tag block at the very end of your reply:
 <suggested_revision>
-{"title": "修订后的标题", "body": "修订后的完整意见正文"}
-</suggested_revision>
-3. 不要输出 JSON（除上述标记块外）。`;
+{"title": "Revised title", "body": "Complete revised comment body"}
+</suggested_revision>`,
+  });
 
-  const user = `## 被讨论的检视意见
-文件：${comment.filePath}
-位置：${comment.anchorType === 'file' ? '文件级' : `${comment.side}:${comment.startLine}-${comment.endLine}`}
-严重级别：${comment.severity}
-标题：${comment.title}
-正文：
+  const user = `## Review Comment Under Discussion
+File: ${comment.filePath}
+Location: ${comment.anchorType === 'file' ? 'File-level' : `${comment.side}:${comment.startLine}-${comment.endLine}`}
+Severity: ${comment.severity}
+Title: ${comment.title}
+Body:
 ${comment.body}
 
-## 对应 Diff 片段
+## Relevant Diff Snippet
 ${diffSnippet}
 
-## 用户提问
+## User Question
 ${userMessage}`;
 
   const messages = history.map((m) => ({
@@ -100,6 +107,7 @@ ${userMessage}`;
     executeTool: (name, argsJson, sig) => executor.execute(name, argsJson, sig),
     signal,
     maxToolSteps: providerConfig.maxToolSteps,
+    uiLang,
     onEvent: async (event) => {
       if (event.type === 'tool_call') {
         await emit({

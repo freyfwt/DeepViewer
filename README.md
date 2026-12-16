@@ -11,7 +11,7 @@ DeepViewer completely decouples **"helping you understand the code (private, per
 ## Core Features
 
 * **Repository Watchlist & Direct PR Access**: Watch your frequently used GitHub repositories to browse Open PR lists, or paste any GitHub PR URL / `owner/repo#123` to jump straight in.
-* **Multi-Language PR Overview**: Generate AI motivation and change summaries in **Chinese / English / Bilingual** (each persisted and cached independently), complete with an AI-recommended **Guided Reading Order**.
+* **Multi-Language PR Overview**: Generate AI motivation and change summaries in **English / Chinese** (each persisted and cached independently), complete with an AI-recommended **Guided Reading Order**.
 * **Decoupled Fine-Grained Code Walkthrough**: A GitHub Files Changed-style split workbench with a code Diff on the left (Unified / Split + Shiki syntax highlighting) and block-by-block walkthroughs on the right (file-level for non-business files and Semantic Change Blocks for business code by default, with fully customizable prompts), permanently saved in SQLite.
 * **Repository-Wide Cross-File AI Code Review**: Triggerable independently of the walkthrough; includes a built-in read-only Worktree toolbox (`read_file`, `search_code`, `git_show_base`, `git_blame`, etc.) and automatic GitHub line-number validation & correction (preventing HTTP 422 errors).
 * **Full Human-in-the-Loop Control**:

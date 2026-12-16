@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { FileReviewTrace, TaskTraceEntry } from '@deepviewer/shared';
 import type { RunningTask } from '../../stores/workbench.store.js';
+import { useI18n } from '../../i18n/index.js';
 
 function formatDuration(ms: number): string {
   const sec = Math.max(0, Math.round(ms / 1000));
@@ -39,6 +40,7 @@ export function LiveFileReviewTraceCard({
   running?: RunningTask;
   onCancel?: () => void;
 }) {
+  const { tr } = useI18n();
   const [thinkingOpen, setThinkingOpen] = useState(true);
   const [elapsedSec, setElapsedSec] = useState(() =>
     running?.startedAt ? Math.max(0, Math.floor((Date.now() - running.startedAt) / 1000)) : 0,
@@ -59,7 +61,10 @@ export function LiveFileReviewTraceCard({
     (t) => !t.filePaths || t.filePaths.length === 0 || t.filePaths.includes(filePath),
   );
   const reasoning = running?.reasoningByFile?.[filePath] ?? running?.latestReasoning ?? '';
-  const statusLine = running?.latestMessageByFile?.[filePath] ?? running?.message ?? '正在准备上下文并启动深度检视…';
+  const statusLine =
+    running?.latestMessageByFile?.[filePath] ??
+    running?.message ??
+    tr('Preparing context and starting deep review…', '正在准备上下文并启动深度检视…');
   const startedAt = running?.startedAt;
 
   useEffect(() => {
@@ -81,10 +86,10 @@ export function LiveFileReviewTraceCard({
         {onCancel && (
           <button
             onClick={onCancel}
-            title="取消当前检视任务"
+            title={tr('Cancel current review task', '取消当前检视任务')}
             className="flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] text-red-400 hover:bg-red-500/15 hover:text-red-300"
           >
-            <X className="h-3 w-3" /> 取消
+            <X className="h-3 w-3" /> {tr('Cancel', '取消')}
           </button>
         )}
       </div>
@@ -124,9 +129,9 @@ export function LiveFileReviewTraceCard({
           >
             {thinkingOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
             <Brain className="h-3 w-3 text-violet-400" />
-            <span>AI 实时思考过程</span>
+            <span>{tr('AI Live Reasoning', 'AI 实时思考过程')}</span>
             <span className="mono ml-auto text-[10px] text-slate-600">
-              {reasoning.length} 字
+              {tr('{n} chars', '{n} 字', { n: reasoning.length })}
             </span>
           </button>
           {thinkingOpen && (
@@ -151,6 +156,7 @@ export function CompletedReviewTraceDisclosure({
   trace: FileReviewTrace;
   model?: string | null;
 }) {
+  const { tr } = useI18n();
   const [open, setOpen] = useState(false);
   const [thinkingOpen, setThinkingOpen] = useState(false);
 
@@ -162,8 +168,10 @@ export function CompletedReviewTraceDisclosure({
       >
         {open ? <ChevronDown className="h-3 w-3 shrink-0" /> : <ChevronRight className="h-3 w-3 shrink-0" />}
         <span className="truncate">
-          AI 查证过程 · {trace.steps} 轮
-          {trace.toolCalls.length > 0 ? ` · ${trace.toolCalls.length} 次工具调用` : ' · 仅基于 Diff 与预加载上下文'}
+          {tr('AI verification trace · {steps} steps', 'AI 查证过程 · {steps} 轮', { steps: trace.steps })}
+          {trace.toolCalls.length > 0
+            ? tr(' · {n} tool calls', ' · {n} 次工具调用', { n: trace.toolCalls.length })
+            : tr(' · Diff & preloaded context only', ' · 仅基于 Diff 与预加载上下文')}
           {' · '}
           {formatDuration(trace.durationMs)}
         </span>
@@ -181,7 +189,12 @@ export function CompletedReviewTraceDisclosure({
               ))}
             </div>
           ) : (
-            <p className="text-slate-500">本文件上下文已在预加载中覆盖，未发起额外工具查询。</p>
+            <p className="text-slate-500">
+              {tr(
+                'Context for this file was already preloaded; no additional tool queries were needed.',
+                '本文件上下文已在预加载中覆盖，未发起额外工具查询。',
+              )}
+            </p>
           )}
           {trace.thinkingPreview && (
             <div className="border-t border-[#1e273a] pt-1.5">
@@ -191,7 +204,7 @@ export function CompletedReviewTraceDisclosure({
               >
                 {thinkingOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
                 <Brain className="h-3 w-3" />
-                <span>查看最后阶段思考摘要</span>
+                <span>{tr('View final-stage reasoning summary', '查看最后阶段思考摘要')}</span>
               </button>
               {thinkingOpen && (
                 <div className="mono mt-1 max-h-36 overflow-y-auto whitespace-pre-wrap break-words rounded border border-[#1d2538] bg-[#090d17] px-2 py-1.5 text-[11px] leading-relaxed text-slate-400">
@@ -208,6 +221,7 @@ export function CompletedReviewTraceDisclosure({
 
 /** 顶部任务条点击「过程」后展开的全任务实时日志面板 */
 export function TaskTraceDrawer({ running }: { running: RunningTask }) {
+  const { tr } = useI18n();
   const traces = running.traces ?? [];
   const reasoning = running.latestReasoning ?? '';
   const startedAt = running.startedAt;
@@ -221,10 +235,12 @@ export function TaskTraceDrawer({ running }: { running: RunningTask }) {
     <div className="mt-2 grid gap-2 border-t border-[#1e2940] pt-2 md:grid-cols-2">
       <div className="max-h-40 space-y-1 overflow-y-auto rounded border border-[#1d263b] bg-[#0b101c] p-2">
         <div className="mb-1 text-[10px] font-medium uppercase tracking-wide text-slate-500">
-          执行轨迹（{traces.length}）
+          {tr('Execution Trace ({n})', '执行轨迹（{n}）', { n: traces.length })}
         </div>
         {traces.length === 0 ? (
-          <p className="text-[11px] text-slate-600">等待首个推理步骤…</p>
+          <p className="text-[11px] text-slate-600">
+            {tr('Waiting for the first reasoning step…', '等待首个推理步骤…')}
+          </p>
         ) : (
           traces.map((entry, idx) => (
             <div key={`${entry.at}-${idx}`} className="flex items-start gap-1.5 text-[11px]">
@@ -244,14 +260,16 @@ export function TaskTraceDrawer({ running }: { running: RunningTask }) {
       </div>
       <div className="max-h-40 overflow-y-auto rounded border border-[#1d263b] bg-[#0b101c] p-2">
         <div className="mb-1 flex items-center gap-1 text-[10px] font-medium uppercase tracking-wide text-violet-400/90">
-          <Brain className="h-3 w-3" /> 实时思考流
+          <Brain className="h-3 w-3" /> {tr('Live Reasoning Stream', '实时思考流')}
         </div>
         {reasoning.trim() ? (
           <pre className="mono whitespace-pre-wrap break-words text-[11px] leading-relaxed text-slate-400">
             {reasoning}
           </pre>
         ) : (
-          <p className="text-[11px] text-slate-600">当前模型暂未输出思考流（或正等待工具结果）…</p>
+          <p className="text-[11px] text-slate-600">
+            {tr('No reasoning stream output yet (or waiting for tool results)…', '当前模型暂未输出思考流（或正等待工具结果）…')}
+          </p>
         )}
       </div>
     </div>

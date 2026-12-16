@@ -45,7 +45,7 @@ export function validateAndClampAnchor(
   if (!file || file.isBinary || file.hunks.length === 0) {
     return fileLevel(
       candidate.side,
-      '目标行不在 Diff 变更范围内，已自动降级为文件级评论',
+      'Target line is outside the diff range; automatically downgraded to a file-level comment',
     );
   }
 
@@ -66,7 +66,10 @@ export function validateAndClampAnchor(
     const otherSide: DiffSide = side === 'LEFT' ? 'RIGHT' : 'LEFT';
     const otherLegal = otherSide === 'LEFT' ? file.legalLeftLines : file.legalRightLines;
     if (otherLegal.length === 0) {
-      return fileLevel(side, '目标行不在 Diff 变更范围内，已自动降级为文件级评论');
+      return fileLevel(
+        side,
+        'Target line is outside the diff range; automatically downgraded to a file-level comment',
+      );
     }
     side = otherSide;
     legal = otherLegal;
@@ -92,7 +95,7 @@ export function validateAndClampAnchor(
       side,
       startLine: clampedStart,
       endLine,
-      lineAdjustedNote: '多行评论跨 Hunk，已自动收束至同一 Diff 块内',
+      lineAdjustedNote: 'Multi-line comment crossed diff hunks; automatically clamped within a single hunk',
     };
   }
 
@@ -119,13 +122,13 @@ export function validateAndClampAnchor(
       side,
       startLine: clampedStart,
       endLine: nearestEnd,
-      lineAdjustedNote: `原始行号 L${candidate.endLine} 不在 Diff 上下文内，已自动纠偏至最近合法行 L${nearestEnd}`,
+      lineAdjustedNote: `Original line L${candidate.endLine} is outside the diff context; automatically snapped to nearest valid line L${nearestEnd}`,
     };
   }
 
   // 6. 兜底降级
   return fileLevel(
     side,
-    `原始行号 L${candidate.endLine} 远离 Diff 变更块，已降级为文件级评论`,
+    `Original line L${candidate.endLine} is too far from any diff hunk; downgraded to a file-level comment`,
   );
 }

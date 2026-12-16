@@ -32,7 +32,7 @@ export const prsRoutes = new Hono();
 
 function loadRepo(repoId: string) {
   const repo = getRepo(repoId);
-  if (!repo) throw notFoundError('仓库不存在');
+  if (!repo) throw notFoundError('Repository not found');
   return repo;
 }
 
@@ -46,7 +46,7 @@ prsRoutes.get('/api/prs/analyzed', (c) => {
 prsRoutes.get('/api/prs/:repoId/:prNumber', async (c) => {
   const repo = loadRepo(c.req.param('repoId'));
   const prNumber = Number(c.req.param('prNumber'));
-  if (!Number.isInteger(prNumber)) throw notFoundError('PR 编号不合法');
+  if (!Number.isInteger(prNumber)) throw notFoundError('Invalid pull request number');
 
   const existingRow = getPrByNumber(repo.id, prNumber);
 
@@ -127,7 +127,10 @@ prsRoutes.post('/api/prs/:repoId/:prNumber/sync', async (c) => {
           });
         },
       });
-      lastStats = `同步完成：复用 ${result.explanationsInherited} 个文件导读缓存；${result.commentsMigrated} 条意见保留；${result.commentsOutdated} 条旧意见标记过期`;
+      const isZh = getSettings().uiLang === 'zh';
+      lastStats = isZh
+        ? `同步完成：复用 ${result.explanationsInherited} 个文件导读缓存；${result.commentsMigrated} 条意见保留；${result.commentsOutdated} 条旧意见标记过期`
+        : `Sync complete: reused ${result.explanationsInherited} cached file explanation(s); kept ${result.commentsMigrated} comment(s); marked ${result.commentsOutdated} outdated`;
       await emit({
         type: 'progress',
         taskId,
@@ -147,7 +150,7 @@ prsRoutes.get('/api/prs/:repoId/:prNumber/diff', async (c) => {
   const prNumber = Number(c.req.param('prNumber'));
   const prRow = requirePrByNumber(repo.id, prNumber);
   if (!prRow.worktreeHeadSha) {
-    throw new AppError(409, 'CONFLICT', '本地 Worktree 尚未就绪，请先同步 PR');
+    throw new AppError(409, 'CONFLICT', 'Local worktree is not ready yet; please sync the PR first');
   }
   const settings = getSettings();
   const bareDir = path.join(
@@ -185,11 +188,11 @@ const MAX_FILE_CONTENT_BYTES = 2 * 1024 * 1024;
 function normalizeSafeRepoRelPath(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed || trimmed.includes('\0') || trimmed.startsWith('/') || trimmed.includes('\\')) {
-    throw validationError('文件路径不合法');
+    throw validationError('Invalid file path');
   }
   const normalized = path.posix.normalize(trimmed);
   if (!normalized || normalized === '.' || normalized === '..' || normalized.startsWith('../')) {
-    throw validationError('文件路径不合法');
+    throw validationError('Invalid file path');
   }
   return normalized;
 }
@@ -200,12 +203,12 @@ prsRoutes.get('/api/prs/:repoId/:prNumber/file-content', async (c) => {
   const prNumber = Number(c.req.param('prNumber'));
   const prRow = requirePrByNumber(repo.id, prNumber);
   if (!prRow.worktreeHeadSha) {
-    throw new AppError(409, 'CONFLICT', '本地 Worktree 尚未就绪，请先同步 PR');
+    throw new AppError(409, 'CONFLICT', 'Local worktree is not ready yet; please sync the PR first');
   }
   const filePath = normalizeSafeRepoRelPath(c.req.query('path') ?? '');
   const sideParam = (c.req.query('side') ?? 'RIGHT').toUpperCase();
   if (sideParam !== 'LEFT' && sideParam !== 'RIGHT') {
-    throw validationError('side 仅支持 LEFT 或 RIGHT');
+    throw validationError('side must be LEFT or RIGHT');
   }
   const side: 'LEFT' | 'RIGHT' = sideParam;
 
@@ -228,7 +231,7 @@ prsRoutes.get('/api/prs/:repoId/:prNumber/file-content', async (c) => {
     });
     const blobBytes = Number(sizeRes.stdout.trim());
     if (Number.isFinite(blobBytes) && blobBytes > MAX_FILE_CONTENT_BYTES) {
-      throw new AppError(413, 'FILE_TOO_LARGE', '文件体积超过 2MB，暂不支持全文展开');
+      throw new AppError(413, 'FILE_TOO_LARGE', 'File size exceeds 2MB; full-file expansion is not supported');
     }
     const res = await runGit(['-C', bareDir, 'show', `${targetSha}:${filePath}`], {
       timeoutMs: 30_000,
@@ -237,13 +240,13 @@ prsRoutes.get('/api/prs/:repoId/:prNumber/file-content', async (c) => {
   } catch (err) {
     if (err instanceof AppError) throw err;
     if (err instanceof GitExecError) {
-      throw notFoundError(`目标提交中不存在文件：${filePath}`);
+      throw notFoundError(`File not found in target commit: ${filePath}`);
     }
     throw err;
   }
 
   if (Buffer.byteLength(content, 'utf8') > MAX_FILE_CONTENT_BYTES) {
-    throw new AppError(413, 'FILE_TOO_LARGE', '文件体积超过 2MB，暂不支持全文展开');
+    throw new AppError(413, 'FILE_TOO_LARGE', 'File size exceeds 2MB; full-file expansion is not supported');
   }
   if (content.includes('\0')) {
     return c.json({ path: filePath, side, sha: targetSha, isBinary: true, totalLines: 0, lines: [] });

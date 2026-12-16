@@ -104,11 +104,13 @@ export function parseWithSchema<T>(
   try {
     const extracted = extractJson(text);
     if (extracted === undefined) {
-      return { errorDetail: '未能在输出中找到合法 JSON（缺少 ```json 代码块或平衡的 { } / [ ] 结构）' };
+      return {
+        errorDetail: 'No valid JSON found in output (missing ```json fence or balanced { } / [ ] structure)',
+      };
     }
     parsed = extracted;
   } catch (err) {
-    return { errorDetail: `JSON 解析失败：${(err as Error).message}` };
+    return { errorDetail: `JSON parse failed: ${(err as Error).message}` };
   }
   const result = schema.safeParse(parsed);
   if (!result.success) {
@@ -116,7 +118,7 @@ export function parseWithSchema<T>(
       .slice(0, 8)
       .map((iss) => `${iss.path.join('.') || '(root)'}: ${iss.message}`)
       .join('; ');
-    return { errorDetail: `Zod 校验失败：${issues}` };
+    return { errorDetail: `Schema validation failed: ${issues}` };
   }
   return { data: result.data };
 }
@@ -125,6 +127,6 @@ export function llmFormatError(detail: string): AppError {
   return new AppError(
     502,
     'LLM_API_ERROR',
-    `模型输出持续未通过格式校验（已重试 1 次）：${detail}`,
+    `Model output repeatedly failed format validation (retried once): ${detail}`,
   );
 }

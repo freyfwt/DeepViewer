@@ -207,7 +207,7 @@ export function createAnthropicClient(): LlmClient {
         throw new AppError(
           502,
           'LLM_API_ERROR',
-          `LLM API 错误（HTTP ${res.status}）：${text.slice(0, 800) || res.statusText}`,
+          `LLM API error (HTTP ${res.status}): ${text.slice(0, 800) || res.statusText}`,
         );
       }
 
@@ -216,7 +216,7 @@ export function createAnthropicClient(): LlmClient {
         throw new AppError(
           502,
           'LLM_API_ERROR',
-          `LLM API 错误（HTTP ${res.status}）：${text.slice(0, 800) || res.statusText}`,
+          `LLM API error (HTTP ${res.status}): ${text.slice(0, 800) || res.statusText}`,
         );
       }
 

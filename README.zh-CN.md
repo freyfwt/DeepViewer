@@ -11,7 +11,7 @@ DeepViewer 把**“帮人读懂代码（私密、本地持久化）”**与**“
 ## 核心特性
 
 * **仓库关注与 PR 直达**：关注常用 GitHub 仓库查看 Open PR 列表，或直接粘贴任意 GitHub PR URL / `owner/repo#123` 一步进入。
-* **多语言 PR 概览**：支持 **中文 / English / 双语** AI 动机与变更总结（各自持久化缓存），并给出 AI 建议的**导读阅读顺序**。
+* **多语言 PR 概览**：支持 **English / 中文** AI 动机与变更总结（各自持久化缓存），并给出 AI 建议的**导读阅读顺序**。
 * **解耦的细粒度代码导读**：类 GitHub Files Changed 双栏工作台，左侧代码 Diff（Unified / Split + Shiki 语法高亮），右侧分块讲解（默认非业务文件按文件级、业务代码按语义修改块，提示词完全可配），落盘到 SQLite 永久保留。
 * **全仓跨文件 AI 代码检视**：可独立于导读单独触发；内置只读 Worktree 工具箱（`read_file`、`search_code`、`git_show_base`、`git_blame` 等）与 GitHub 行号合法性自动纠偏（防 422 报错）。
 * **绝对人工可控（Human-in-the-Loop）**：

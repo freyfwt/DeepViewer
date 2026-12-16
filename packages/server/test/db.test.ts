@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
+import { DEFAULT_PROMPTS_EN, DEFAULT_PROMPTS_ZH } from '@deepviewer/shared';
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'deepviewer-db-test-'));
 process.env['DEEPVIEWER_DATA_DIR'] = tmpDir;
@@ -80,10 +81,52 @@ describe('crypto', () => {
 describe('settings.repo', () => {
   it('returns defaults and derives hasGithubPat', () => {
     const s = settingsRepo.getSettings();
+    expect(s.uiLang).toBe('en');
+    expect(s.defaultSummaryLang).toBe('en');
+    expect(s.prompts).toEqual(DEFAULT_PROMPTS_EN);
     expect(s.cacheDir).toBeNull();
     expect(s.cacheRetentionDays).toBe(14);
     expect(s.hasGithubPat).toBe(false);
     expect(s.ignorePatterns.length).toBeGreaterThan(0);
+  });
+
+  it('switches untouched default prompts when uiLang changes while preserving custom prompts', () => {
+    settingsRepo.updateSettings({ prompts: { reviewPrompt: 'MY_CUSTOM_REVIEW_PROMPT' } });
+    const zhSettings = settingsRepo.updateSettings({ uiLang: 'zh' });
+    expect(zhSettings.uiLang).toBe('zh');
+    expect(zhSettings.prompts.summaryPrompt).toBe(DEFAULT_PROMPTS_ZH.summaryPrompt);
+    expect(zhSettings.prompts.reviewPrompt).toBe('MY_CUSTOM_REVIEW_PROMPT');
+    const reset = settingsRepo.resetPrompts(['reviewPrompt']);
+    expect(reset.prompts.reviewPrompt).toBe(DEFAULT_PROMPTS_ZH.reviewPrompt);
+    const backToEn = settingsRepo.updateSettings({ uiLang: 'en' });
+    expect(backToEn.uiLang).toBe('en');
+    expect(backToEn.prompts).toEqual(DEFAULT_PROMPTS_EN);
+  });
+
+  it('persists partial aiLanguages updates and syncs answerLang with defaultSummaryLang', () => {
+    const initial = settingsRepo.getSettings();
+    expect(initial.aiLanguages).toEqual({
+      thinkingLang: 'en',
+      answerLang: 'en',
+      reviewLang: 'en',
+    });
+    const updated = settingsRepo.updateSettings({
+      aiLanguages: { thinkingLang: 'auto', answerLang: 'zh' },
+    });
+    expect(updated.aiLanguages).toEqual({
+      thinkingLang: 'auto',
+      answerLang: 'zh',
+      reviewLang: 'en',
+    });
+    expect(updated.defaultSummaryLang).toBe('zh');
+    const updatedReview = settingsRepo.updateSettings({
+      aiLanguages: { reviewLang: 'zh' },
+    });
+    expect(updatedReview.aiLanguages).toEqual({
+      thinkingLang: 'auto',
+      answerLang: 'zh',
+      reviewLang: 'zh',
+    });
   });
 
   it('stores PAT without exposing plaintext', () => {

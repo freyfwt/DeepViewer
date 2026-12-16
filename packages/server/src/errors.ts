@@ -1,5 +1,5 @@
-import type { AppSettings, PromptsConfig, UpdateSettingsInput } from '@deepviewer/shared';
-import { DEFAULT_PROMPTS } from '@deepviewer/shared';
+import type { AppSettings, PromptsConfig, UiLang, UpdateSettingsInput } from '@deepviewer/shared';
+import { getDefaultPrompts } from '@deepviewer/shared';
 
 export class AppError extends Error {
   readonly status: number;
@@ -19,7 +19,7 @@ export function validationError(message: string, details?: unknown): AppError {
   return new AppError(400, 'VALIDATION_ERROR', message, details);
 }
 
-export function notFoundError(message = '资源不存在'): AppError {
+export function notFoundError(message = 'Resource not found'): AppError {
   return new AppError(404, 'NOT_FOUND', message);
 }
 
@@ -27,13 +27,17 @@ export function conflictError(message: string): AppError {
   return new AppError(409, 'CONFLICT', message);
 }
 
-/** 计算合并默认值后的完整提示词配置 */
-export function mergePrompts(stored: Partial<PromptsConfig> | undefined): PromptsConfig {
+/** Merge stored prompts with language-appropriate default prompts */
+export function mergePrompts(
+  stored: Partial<PromptsConfig> | undefined,
+  lang: UiLang = 'en',
+): PromptsConfig {
+  const defaults = getDefaultPrompts(lang);
   return {
-    summaryPrompt: stored?.summaryPrompt ?? DEFAULT_PROMPTS.summaryPrompt,
-    explainGranularityPrompt: stored?.explainGranularityPrompt ?? DEFAULT_PROMPTS.explainGranularityPrompt,
-    reviewPrompt: stored?.reviewPrompt ?? DEFAULT_PROMPTS.reviewPrompt,
-    reviewSummaryPrompt: stored?.reviewSummaryPrompt ?? DEFAULT_PROMPTS.reviewSummaryPrompt,
+    summaryPrompt: stored?.summaryPrompt ?? defaults.summaryPrompt,
+    explainGranularityPrompt: stored?.explainGranularityPrompt ?? defaults.explainGranularityPrompt,
+    reviewPrompt: stored?.reviewPrompt ?? defaults.reviewPrompt,
+    reviewSummaryPrompt: stored?.reviewSummaryPrompt ?? defaults.reviewSummaryPrompt,
   };
 }
 

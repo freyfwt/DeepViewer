@@ -5,6 +5,7 @@ import { runStructuredAgentLoop, createLlmClientFor } from '../builtin.provider.
 import { createToolExecutor } from '../tools.js';
 import { buildExpandedFileContext } from '../context-builder.js';
 import { BatchFileExplainOutputSchema, FileExplainOutputSchema } from '../registry.js';
+import { buildLanguagePolicyBlock, composeSystemPrompt, resolveAiLanguages } from '../prompt-composer.js';
 
 function renderFileDiff(file: DiffFile, maxChars?: number): string {
   const parts: string[] = [`### FILE: ${file.path} (${file.status} +${file.additions}/-${file.deletions})`];
@@ -22,7 +23,7 @@ function renderFileDiff(file: DiffFile, maxChars?: number): string {
             : `L${line.oldLine}`;
       const row = `${prefix} [${lineNo}] ${line.content}`;
       if (maxChars && used + row.length + 1 > maxChars) {
-        parts.push('... (Diff 超预算已截略)');
+        parts.push('... (Diff truncated due to budget)');
         return parts.join('\n');
       }
       parts.push(row);
@@ -62,6 +63,8 @@ export async function runFileExplainTask(
   emit: (event: AgentInternalEvent) => void | Promise<void>,
 ): Promise<void> {
   const { ctx, file, customPrompt } = input;
+  const uiLang = ctx.uiLang ?? 'en';
+  const aiLanguages = resolveAiLanguages(ctx);
   const executor = createToolExecutor({
     worktreeDir: ctx.worktreeDir,
     bareDir: ctx.bareDir,
@@ -72,12 +75,15 @@ export async function runFileExplainTask(
     ? null
     : buildExpandedFileContext(ctx.worktreeDir, file, { maxFullLines: 220, contextRadius: 18, maxChars: 12_000 });
 
-  const system = `你是资深代码导读专家。请针对给定的单个文件 Diff 产出结构化导读。
-
-粒度策略（必须遵守）：
-${customPrompt}
-
-输出 JSON Schema：
+  const system = composeSystemPrompt({
+    roleAndRules: `You are a senior code walkthrough expert. Produce a structured explanation for the given single-file diff.\n\nGranularity policy (MUST follow):\n${customPrompt}`,
+    languagePolicy: buildLanguagePolicyBlock({
+      taskKind: 'file_explanation',
+      aiLanguages,
+    }),
+    executionPolicy:
+      'If the preloaded context below is sufficient, output raw JSON directly in one step; only call read-only tools in parallel within 1 round if you must verify cross-file callers or external type definitions.',
+    outputContract: `Output raw JSON only matching this schema:
 {
   "granularityMode": "file | chunk",
   "blocks": [
@@ -86,30 +92,29 @@ ${customPrompt}
       "side": "RIGHT | LEFT",
       "startLine": 12 | null,
       "endLine": 20 | null,
-      "title": "简短小标题（15字内）",
-      "content": "修改内容的精确描述（Markdown）",
-      "meaning": "该修改在业务/架构上的目的与意义（Markdown）"
+      "title": "Concise short title",
+      "content": "Precise description of what changed (Markdown)",
+      "meaning": "Business or architectural purpose and impact of the change (Markdown)"
     }
   ]
 }
-
-行号要求：startLine/endLine 必须取自 Diff 中标注的合法行号（R<n> 为 RIGHT 侧新行号，L<n> 为 LEFT 侧旧行号）；文件级块传 null。
-执行效率：若下方预加载上下文已足以解释清楚，请直接一步输出纯 JSON；仅在确需查证跨文件调用方或外部类型定义时，在 1 轮内并行调用只读工具。仅输出纯 JSON。`;
+Line number rules: startLine/endLine must be valid line numbers annotated in the diff (R<n> for RIGHT new lines, L<n> for LEFT old lines); pass null for file-level blocks.`,
+  });
 
   const nonBusinessNote = file.isNonBusiness
-    ? '【非业务代码（测试/文档/配置/构建脚本）：请采用文件级粒度，仅输出 1 个块，直接一步返回 JSON】'
-    : '【业务代码：请按语义修改块粒度拆解】';
+    ? '[Non-business file (test/docs/config/build script): use file-level granularity, output exactly 1 block, and return raw JSON in one step]'
+    : '[Business code: break down into semantic change chunks]';
 
   const user = `${nonBusinessNote}
 
-## PR 上下文
-PR #${ctx.prMeta.prNumber}：${ctx.prMeta.title}（${ctx.prMeta.headRef} -> ${ctx.prMeta.baseRef}）
+## PR Context
+PR #${ctx.prMeta.prNumber}: ${ctx.prMeta.title} (${ctx.prMeta.headRef} -> ${ctx.prMeta.baseRef})
 
-## 文件 Diff（含行号标注）
+## File Diff (with line annotations)
 ${renderFileDiff(file)}
-${expandedContext ? `\n## 本地预加载文件上下文（含行号，已免去重复 read_file）\n${expandedContext}` : ''}`;
+${expandedContext ? `\n## Preloaded Local File Context (with line numbers; avoids redundant read_file)\n${expandedContext}` : ''}`;
 
-  // 非业务文件强制 0-tool 单步直出；业务文件精简工具集并限步 <= 3
+  // Fast 0-tool single-shot path for non-business files; bounded tools (<= 3 steps) for business files
   const scopedTools = file.isNonBusiness ? [] : executor.selectSpecs(['read_file', 'search_code', 'git_show_base']);
   const maxSteps = file.isNonBusiness ? 1 : Math.min(providerConfig.maxToolSteps, 3);
 
@@ -120,6 +125,7 @@ ${expandedContext ? `\n## 本地预加载文件上下文（含行号，已免去
     userPrompt: user,
     tools: scopedTools,
     maxSteps,
+    uiLang,
     executeTool: (name, argsJson, sig) => executor.execute(name, argsJson, sig),
     schema: FileExplainOutputSchema,
     signal,
@@ -153,29 +159,38 @@ export async function runBatchNonBusinessExplainTask(
 ): Promise<void> {
   const { ctx, files } = input;
   if (files.length === 0) return;
+  const uiLang = ctx.uiLang ?? 'en';
+  const aiLanguages = resolveAiLanguages(ctx);
+  const answerIsZh = aiLanguages.answerLang === 'zh';
 
-  const system = `你是资深代码导读专家。以下均为本次 PR 的非业务文件（测试/文档/配置/构建脚本），请为清单中的**每一个文件**各生成 1 条简洁的文件级导读。
-
-严格输出以下 JSON Schema（仅输出纯 JSON）：
+  const system = composeSystemPrompt({
+    roleAndRules:
+      'You are a senior code walkthrough expert. The files below are non-business files (tests, docs, config, build scripts) in this PR. Generate 1 concise file-level walkthrough entry for **every file** in the list.',
+    languagePolicy: buildLanguagePolicyBlock({
+      taskKind: 'file_explanation_batch',
+      aiLanguages,
+    }),
+    outputContract: `Output strictly the following JSON Schema (raw JSON only):
 {
   "files": [
     {
-      "filePath": "string（必须与下方文件清单完全一致）",
-      "title": "简短标题（15字内）",
-      "content": "简明概括该文件修改了什么（Markdown，1-3 句）",
-      "meaning": "说明该修改与本次 PR 目标的关系（Markdown，1-2 句）"
+      "filePath": "string (must match the file list below verbatim)",
+      "title": "Short title",
+      "content": "Concise summary of what changed in this file (Markdown, 1-3 sentences)",
+      "meaning": "How this change relates to the PR goal (Markdown, 1-2 sentences)"
     }
   ]
-}`;
+}`,
+  });
 
   const diffs = files.map((f) => renderFileDiff(f, 3_500)).join('\n\n');
-  const user = `## PR 上下文
-PR #${ctx.prMeta.prNumber}：${ctx.prMeta.title}（${ctx.prMeta.headRef} -> ${ctx.prMeta.baseRef}）
+  const user = `## PR Context
+PR #${ctx.prMeta.prNumber}: ${ctx.prMeta.title} (${ctx.prMeta.headRef} -> ${ctx.prMeta.baseRef})
 
-## 本批非业务文件清单（共 ${files.length} 个，全部必须覆盖）
+## Non-Business Files in This Batch (${files.length} files, cover all)
 ${files.map((f) => `- ${f.path} [${f.status}] +${f.additions}/-${f.deletions}`).join('\n')}
 
-## 文件 Diff
+## File Diffs
 ${diffs}`;
 
   const result = await runStructuredAgentLoop({
@@ -185,6 +200,7 @@ ${diffs}`;
     userPrompt: user,
     tools: [],
     maxSteps: 1,
+    uiLang,
     executeTool: async () => '',
     schema: BatchFileExplainOutputSchema,
     signal,
@@ -193,15 +209,24 @@ ${diffs}`;
   const byPath = new Map(result.data.files.map((item) => [item.filePath, item]));
   for (const file of files) {
     const matched = byPath.get(file.path);
+    const fallbackTitle = answerIsZh
+      ? `${file.status === 'added' ? '新增' : file.status === 'deleted' ? '删除' : '更新'}非业务文件`
+      : `${file.status === 'added' ? 'Added' : file.status === 'deleted' ? 'Deleted' : 'Updated'} non-business file`;
+    const fallbackContent = answerIsZh
+      ? `变更统计：+${file.additions}/-${file.deletions}（非业务文件批量导读）。`
+      : `Changes: +${file.additions}/-${file.deletions} (batch non-business file walkthrough).`;
+    const fallbackMeaning = answerIsZh
+      ? '配合本次 PR 变更同步更新的测试、文档或配置文件。'
+      : 'Test, documentation, or configuration file updated alongside this PR.';
     const block: ExplanationBlock = {
       id: nanoid(),
       granularity: 'file',
       side: 'RIGHT',
       startLine: null,
       endLine: null,
-      title: matched?.title || `${file.status === 'added' ? '新增' : file.status === 'deleted' ? '删除' : '更新'}非业务文件`,
-      content: matched?.content || `变更统计：+${file.additions}/-${file.deletions}（非业务文件批量导读）。`,
-      meaning: matched?.meaning || '配合本次 PR 变更同步更新的测试、文档或配置文件。',
+      title: matched?.title || fallbackTitle,
+      content: matched?.content || fallbackContent,
+      meaning: matched?.meaning || fallbackMeaning,
     };
     await emit({
       type: 'result',

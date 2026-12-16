@@ -6,6 +6,7 @@ import { api, apiPatch, apiPost, consumeSseGet, consumeSsePost } from '../../lib
 import { qk } from '../../lib/query-keys.js';
 import { Markdown, cn } from '../ui/base.js';
 import { DiscussionStreamBox } from './DiscussionStreamBox.js';
+import { useI18n } from '../../i18n/index.js';
 
 /**
  * 单条检视意见的 AI 讨论抽屉：
@@ -24,6 +25,7 @@ export function CommentDiscussionDrawer({
   onClose: () => void;
   onCommentUpdated: (comment: ReviewComment) => void;
 }) {
+  const { tr } = useI18n();
   const queryClient = useQueryClient();
   const threadsQuery = useQuery({
     queryKey: qk.commentThreads(comment.id),
@@ -182,7 +184,7 @@ export function CommentDiscussionDrawer({
       await queryClient.invalidateQueries({ queryKey: qk.prDiff(repoId, prNumber) });
       void queryClient.invalidateQueries({ queryKey: qk.prOverview(repoId, prNumber) });
     } catch (err) {
-      setError((err as Error).message || '更新检视意见失败');
+      setError((err as Error).message || tr('Failed to update review comment', '更新检视意见失败'));
     } finally {
       setApplyingRevision(false);
     }
@@ -197,7 +199,7 @@ export function CommentDiscussionDrawer({
       <div className="shrink-0 border-b border-[#2a3247] p-4">
         <div className="mb-2 flex items-center justify-between">
           <h3 className="flex items-center gap-1.5 text-sm font-semibold text-slate-200">
-            <Sparkles className="h-4 w-4 text-[#8db2ff]" /> 与 AI 讨论
+            <Sparkles className="h-4 w-4 text-[#8db2ff]" /> {tr('Discuss with AI', '与 AI 讨论')}
           </h3>
           <button onClick={onClose} className="rounded p-1 text-slate-500 hover:bg-[#1b2334] hover:text-slate-200">
             <X className="h-4 w-4" />
@@ -207,7 +209,9 @@ export function CommentDiscussionDrawer({
           <p className="text-[13px] font-medium text-slate-100">{comment.title}</p>
           <p className="mono mt-0.5 text-[11px] text-slate-500">
             {comment.filePath}
-            {comment.anchorType === 'line' ? `:${comment.startLine}-${comment.endLine}` : '（文件级）'}
+            {comment.anchorType === 'line'
+              ? `:${comment.startLine}-${comment.endLine}`
+              : tr(' (File-level)', '（文件级）')}
           </p>
           <div className="mt-1.5 max-h-24 overflow-y-auto">
             <Markdown className="text-slate-400">{comment.body}</Markdown>
@@ -219,7 +223,10 @@ export function CommentDiscussionDrawer({
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
         {!hasThreads && !threadsQuery.isLoading && (
           <p className="py-8 text-center text-xs text-slate-600">
-            质疑这条意见？直接提问，AI 会现场查仓核实（支持读取任意仓库文件、搜索调用方、查看历史提交）。
+            {tr(
+              'Questioning this comment? Ask directly — AI will verify against the repo (reading files, searching callers, and checking git history).',
+              '质疑这条意见？直接提问，AI 会现场查仓核实（支持读取任意仓库文件、搜索调用方、查看历史提交）。',
+            )}
           </p>
         )}
         {threads.map((msg) => (
@@ -270,7 +277,7 @@ export function CommentDiscussionDrawer({
             }
           }}
           rows={3}
-          placeholder="输入问题…（Cmd/Ctrl + Enter 发送）"
+          placeholder={tr('Ask a question… (Cmd/Ctrl + Enter to send)', '输入问题…（Cmd/Ctrl + Enter 发送）')}
           className="w-full resize-none rounded-md border border-[#2a3247] bg-[#0f1420] px-3 py-2 text-[13px] text-slate-200 outline-none placeholder:text-slate-600 focus:border-[#4a6dd6]"
         />
         <div className="mt-2 flex justify-end gap-2">
@@ -280,7 +287,7 @@ export function CommentDiscussionDrawer({
               onClick={stopGeneration}
               className="flex items-center gap-1 rounded-md border border-red-500/50 bg-red-500/15 px-4 py-1.5 text-[13px] text-red-300 hover:bg-red-500/25 hover:text-red-200"
             >
-              <Square className="h-3 w-3 fill-current" /> 停止推理
+              <Square className="h-3 w-3 fill-current" /> {tr('Stop', '停止推理')}
             </button>
           ) : (
             <button
@@ -291,7 +298,7 @@ export function CommentDiscussionDrawer({
               disabled={!input.trim() || send.isPending}
               className="rounded-md bg-[#3b62d9] px-4 py-1.5 text-[13px] text-white hover:bg-[#4a72e8] disabled:opacity-50"
             >
-              发送
+              {tr('Send', '发送')}
             </button>
           )}
         </div>
@@ -316,6 +323,7 @@ function ThreadBubble({
   onCloseDrawer: () => void;
 }) {
   void currentComment;
+  const { tr } = useI18n();
   const [showTraces, setShowTraces] = useState(false);
   const isUser = msg.role === 'user';
   return (
@@ -332,7 +340,7 @@ function ThreadBubble({
             className="mb-1.5 flex items-center gap-1 text-[11px] text-slate-500 hover:text-slate-300"
           >
             <ChevronDown className={cn('h-3 w-3 transition-transform', showTraces && 'rotate-180')} />
-            已查阅 {msg.toolTraces.length} 处仓库内容
+            {tr('Inspected {n} repository references', '已查阅 {n} 处仓库内容', { n: msg.toolTraces.length })}
           </button>
         )}
         {showTraces && (
@@ -351,7 +359,9 @@ function ThreadBubble({
         )}
         {!isUser && msg.suggestedRevision && (
           <div className="mt-2.5 rounded-md border border-[#2d3b5c] bg-[#0f1524] p-3">
-            <p className="mb-1 text-[11px] font-medium text-[#8db2ff]">建议修订后的检视意见</p>
+            <p className="mb-1 text-[11px] font-medium text-[#8db2ff]">
+              {tr('Suggested Revision', '建议修订后的检视意见')}
+            </p>
             <p className="text-[13px] font-medium text-slate-100">{msg.suggestedRevision.title}</p>
             <Markdown className="mt-1.5 text-slate-300">{msg.suggestedRevision.body}</Markdown>
             <div className="mt-2.5 flex items-center gap-2">
@@ -367,12 +377,12 @@ function ThreadBubble({
               >
                 {isApplied ? (
                   <>
-                    <Check className="h-3.5 w-3.5" /> 已更新到检视意见
+                    <Check className="h-3.5 w-3.5" /> {tr('Applied to review comment', '已更新到检视意见')}
                   </>
                 ) : applyingRevision ? (
-                  '更新中...'
+                  tr('Updating...', '更新中...')
                 ) : (
-                  '一键更新到检视意见'
+                  tr('Apply suggested revision', '一键更新到检视意见')
                 )}
               </button>
               {isApplied && (
@@ -380,7 +390,7 @@ function ThreadBubble({
                   onClick={onCloseDrawer}
                   className="shrink-0 rounded-md border border-[#2a3247] px-2.5 py-1.5 text-xs text-slate-300 hover:bg-[#1b2334] hover:text-white"
                 >
-                  关闭查看
+                  {tr('Close & view', '关闭查看')}
                 </button>
               )}
             </div>

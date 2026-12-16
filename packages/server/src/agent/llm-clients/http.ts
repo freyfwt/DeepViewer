@@ -65,7 +65,7 @@ function isRetryableNetworkError(err: unknown, signal?: AbortSignal): boolean {
 function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
-      reject(new AppError(499, 'TASK_ABORTED', '任务已被用户中止'));
+      reject(new AppError(499, 'TASK_ABORTED', 'Task aborted by user'));
       return;
     }
     const timer = setTimeout(() => {
@@ -74,7 +74,7 @@ function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
     }, ms);
     const onAbort = () => {
       clearTimeout(timer);
-      reject(new AppError(499, 'TASK_ABORTED', '任务已被用户中止'));
+      reject(new AppError(499, 'TASK_ABORTED', 'Task aborted by user'));
     };
     signal?.addEventListener('abort', onAbort, { once: true });
   });
@@ -103,7 +103,7 @@ export async function fetchLlmWithRetry(
   let lastErr: unknown;
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     if (signal?.aborted) {
-      throw new AppError(499, 'TASK_ABORTED', '任务已被用户中止');
+      throw new AppError(499, 'TASK_ABORTED', 'Task aborted by user');
     }
     const reqTimeout = new AbortController();
     const timer = setTimeout(() => reqTimeout.abort(new Error(`headers timeout after ${headersTimeoutMs}ms`)), headersTimeoutMs);
@@ -124,11 +124,11 @@ export async function fetchLlmWithRetry(
     } catch (err) {
       clearTimeout(timer);
       if (signal?.aborted) {
-        throw new AppError(499, 'TASK_ABORTED', '任务已被用户中止');
+        throw new AppError(499, 'TASK_ABORTED', 'Task aborted by user');
       }
       const timedOut = reqTimeout.signal.aborted;
       const effectiveErr = timedOut
-        ? Object.assign(new Error(`连接或响应头超时（>${Math.round(headersTimeoutMs / 1000)}s）`), {
+        ? Object.assign(new Error(`Connection or response headers timed out (>${Math.round(headersTimeoutMs / 1000)}s)`), {
             code: 'UND_ERR_HEADERS_TIMEOUT',
           })
         : err;
@@ -143,12 +143,12 @@ export async function fetchLlmWithRetry(
       throw new AppError(
         502,
         'LLM_API_ERROR',
-        `请求模型接口失败（${host}，已尝试 ${attempt + 1} 次）：${detail}`,
+        `LLM API request failed (${host}, ${attempt + 1} attempts): ${detail}`,
       );
     }
   }
   const { detail } = extractErrorCause(lastErr);
-  throw new AppError(502, 'LLM_API_ERROR', `请求模型接口失败（${safeHost(url)}）：${detail}`);
+  throw new AppError(502, 'LLM_API_ERROR', `LLM API request failed (${safeHost(url)}): ${detail}`);
 }
 
 /**
@@ -172,11 +172,14 @@ export async function* iterateSseLines(
 
   const readChunkWithTimeout = async (): Promise<ReadableStreamReadResult<Uint8Array>> => {
     if (opts.signal?.aborted) {
-      throw new AppError(499, 'TASK_ABORTED', '任务已被用户中止');
+      throw new AppError(499, 'TASK_ABORTED', 'Task aborted by user');
     }
     const remainingTotal = deadline - Date.now();
     if (remainingTotal <= 0) {
-      throw new LlmStreamTimeoutError(`模型单轮流式响应超过 ${Math.round(totalMs / 1000)}s 上限`, 'total');
+      throw new LlmStreamTimeoutError(
+        `LLM streaming response exceeded ${Math.round(totalMs / 1000)}s total step limit`,
+        'total',
+      );
     }
     const waitMs = Math.min(idleMs, remainingTotal);
     const isTotalCap = remainingTotal <= idleMs;
@@ -191,14 +194,14 @@ export async function* iterateSseLines(
             reject(
               new LlmStreamTimeoutError(
                 isTotalCap
-                  ? `模型单轮流式响应超过 ${Math.round(totalMs / 1000)}s 上限`
-                  : `模型流式连接超过 ${Math.round(idleMs / 1000)}s 无新数据（可能已静默断连）`,
+                  ? `LLM streaming response exceeded ${Math.round(totalMs / 1000)}s total step limit`
+                  : `LLM stream received no data for over ${Math.round(idleMs / 1000)}s (connection may have dropped silently)`,
                 isTotalCap ? 'total' : 'idle',
               ),
             );
           }, waitMs);
           if (opts.signal) {
-            onAbort = () => reject(new AppError(499, 'TASK_ABORTED', '任务已被用户中止'));
+            onAbort = () => reject(new AppError(499, 'TASK_ABORTED', 'Task aborted by user'));
             opts.signal.addEventListener('abort', onAbort, { once: true });
           }
         }),
@@ -222,9 +225,9 @@ export async function* iterateSseLines(
   } catch (err) {
     await reader.cancel().catch(() => {});
     if (err instanceof AppError) throw err;
-    if (opts.signal?.aborted) throw new AppError(499, 'TASK_ABORTED', '任务已被用户中止');
+    if (opts.signal?.aborted) throw new AppError(499, 'TASK_ABORTED', 'Task aborted by user');
     const { detail } = extractErrorCause(err);
-    throw new LlmStreamTimeoutError(`模型流式读取中断：${detail}`, 'stream_error');
+    throw new LlmStreamTimeoutError(`LLM stream read interrupted: ${detail}`, 'stream_error');
   } finally {
     try {
       reader.releaseLock();

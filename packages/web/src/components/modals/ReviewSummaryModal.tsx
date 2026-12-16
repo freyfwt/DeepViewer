@@ -4,42 +4,53 @@ import { ArrowRight, Check, Loader2, MessageSquare, Send, Sparkles, Trash2 } fro
 import type { PublishReviewInput } from '@deepviewer/shared';
 import { apiPut, consumeSsePost } from '../../lib/api.js';
 import { Markdown, Modal, cn } from '../ui/base.js';
+import { useI18n } from '../../i18n/index.js';
 
 export type ReviewEventType = PublishReviewInput['event'];
 
 const VERDICT_OPTIONS: Array<{
   value: ReviewEventType;
   label: string;
-  desc: string;
+  descEn: string;
+  descZh: string;
   activeClass: string;
 }> = [
   {
     value: 'COMMENT',
     label: 'Comment',
-    desc: '普通评论',
+    descEn: 'General comment',
+    descZh: '普通评论',
     activeClass: 'border-[#3b62d9] bg-[#1a2540] text-[#93c5fd]',
   },
   {
     value: 'REQUEST_CHANGES',
     label: 'Request Changes',
-    desc: '要求修改',
+    descEn: 'Request fixes',
+    descZh: '要求修改',
     activeClass: 'border-orange-500/70 bg-orange-500/15 text-orange-300',
   },
   {
     value: 'APPROVE',
     label: 'Approve',
-    desc: '批准合入',
+    descEn: 'Approve merge',
+    descZh: '批准合入',
     activeClass: 'border-emerald-500/70 bg-emerald-500/15 text-emerald-300',
   },
   {
     value: 'PENDING_DRAFT',
     label: 'Pending Draft',
-    desc: 'GitHub 草稿',
+    descEn: 'GitHub draft',
+    descZh: 'GitHub 草稿',
     activeClass: 'border-slate-500 bg-slate-500/20 text-slate-200',
   },
 ];
 
-const QUICK_PROMPTS = ['改为英文总评', '精简为 3 句话', '语气更温和委婉', '该选 Comment 还是 RC？'];
+const QUICK_PROMPTS = [
+  { en: 'Translate to Chinese', zh: '改为英文总评' },
+  { en: 'Shorten to 3 sentences', zh: '精简为 3 句话' },
+  { en: 'Use a softer, constructive tone', zh: '语气更温和委婉' },
+  { en: 'Comment or Request Changes?', zh: '该选 Comment 还是 RC？' },
+] as const;
 
 interface ChatTurn {
   id: string;
@@ -72,6 +83,7 @@ export function ReviewSummaryModal({
   onSummaryChanged: (body: string, eventType: ReviewEventType) => void;
   onProceedToPublish?: () => void;
 }) {
+  const { lang, tr } = useI18n();
   const [body, setBody] = useState(draftSummary);
   const [eventType, setEventType] = useState<ReviewEventType>(draftEventType);
   const [previewMode, setPreviewMode] = useState(false);
@@ -119,7 +131,7 @@ export function ReviewSummaryModal({
                   setEventType(event.recommendedEvent);
                 }
                 onSummaryChanged(event.summaryBody, finalEvent);
-                setSavedAt(new Date().toLocaleTimeString());
+                setSavedAt(new Date().toLocaleTimeString(lang === 'zh' ? 'zh-CN' : 'en-US'));
               } else if (event.type === 'error') {
                 setError(event.message);
               }
@@ -146,9 +158,9 @@ export function ReviewSummaryModal({
     onSuccess: ({ nextBody, nextEvent }) => {
       setError(null);
       onSummaryChanged(nextBody, nextEvent);
-      setSavedAt(new Date().toLocaleTimeString());
+      setSavedAt(new Date().toLocaleTimeString(lang === 'zh' ? 'zh-CN' : 'en-US'));
     },
-    onError: (err: Error) => setError(err.message || '保存草稿失败'),
+    onError: (err: Error) => setError(err.message || tr('Failed to save draft', '保存草稿失败')),
   });
 
   const discuss = useMutation({
@@ -190,7 +202,9 @@ export function ReviewSummaryModal({
             {
               id: `a-${Date.now()}`,
               role: 'assistant',
-              content: finalReply || '已根据你的要求生成修订后的总评：',
+              content:
+                finalReply ||
+                tr('Generated a revised summary based on your request:', '已根据你的要求生成修订后的总评：'),
               suggestedRevision: revision,
             },
           ]);
@@ -218,18 +232,29 @@ export function ReviewSummaryModal({
   };
 
   return (
-    <Modal title="总结所有意见与评审结论" onClose={onClose} width="940px">
+    <Modal title={tr('Summarize All Comments & Review Verdict', '总结所有意见与评审结论')} onClose={onClose} width="940px">
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.2fr)_minmax(300px,0.9fr)]">
         {/* 左栏：评审结论 + 总评正文 */}
         <div className="flex min-w-0 flex-col">
           <p className="mb-2.5 text-xs text-slate-500">
-            汇总已勾选的 <span className="text-[#8db2ff]">{selectedCount}</span> 条检视意见，确定 Review
-            结论并撰写顶层总评（Review Body）。
+            {lang === 'zh' ? (
+              <>
+                汇总已勾选的 <span className="text-[#8db2ff]">{selectedCount}</span> 条检视意见，确定 Review
+                结论并撰写顶层总评（Review Body）。
+              </>
+            ) : (
+              <>
+                Synthesize <span className="text-[#8db2ff]">{selectedCount}</span> selected review comment(s),
+                choose a verdict, and draft the top-level Review Body.
+              </>
+            )}
           </p>
 
           {/* Review 结论选择（Comment / Request Changes / Approve / Pending Draft） */}
           <div className="mb-3">
-            <p className="mb-1.5 text-[11px] font-medium text-slate-400">Review 结论</p>
+            <p className="mb-1.5 text-[11px] font-medium text-slate-400">
+              {tr('Review Verdict', 'Review 结论')}
+            </p>
             <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
               {VERDICT_OPTIONS.map((opt) => (
                 <button
@@ -247,7 +272,7 @@ export function ReviewSummaryModal({
                   )}
                 >
                   <div className="text-xs font-medium">{opt.label}</div>
-                  <div className="text-[10px] opacity-75">{opt.desc}</div>
+                  <div className="text-[10px] opacity-75">{tr(opt.descEn, opt.descZh)}</div>
                 </button>
               ))}
             </div>
@@ -262,7 +287,11 @@ export function ReviewSummaryModal({
               className="flex items-center gap-1.5 rounded-md bg-[#3b62d9] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#4a72e8] disabled:opacity-50"
             >
               {generating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-              {generating ? '生成中...' : body ? 'AI 重新总结' : 'AI 生成总结'}
+              {generating
+                ? tr('Generating...', '生成中...')
+                : body
+                  ? tr('Regenerate with AI', 'AI 重新总结')
+                  : tr('Generate with AI', 'AI 生成总结')}
             </button>
             <div className="flex rounded-md border border-[#2a3247] p-0.5 text-[11px]">
               <button
@@ -270,14 +299,14 @@ export function ReviewSummaryModal({
                 onClick={() => setPreviewMode(false)}
                 className={cn('rounded px-2 py-0.5', !previewMode ? 'bg-[#263145] text-white' : 'text-slate-400')}
               >
-                编辑
+                {tr('Edit', '编辑')}
               </button>
               <button
                 type="button"
                 onClick={() => setPreviewMode(true)}
                 className={cn('rounded px-2 py-0.5', previewMode ? 'bg-[#263145] text-white' : 'text-slate-400')}
               >
-                预览
+                {tr('Preview', '预览')}
               </button>
             </div>
             {body && (
@@ -289,7 +318,7 @@ export function ReviewSummaryModal({
                 }}
                 className="ml-auto flex items-center gap-1 text-xs text-slate-500 hover:text-red-400"
               >
-                <Trash2 className="h-3 w-3" /> 清空
+                <Trash2 className="h-3 w-3" /> {tr('Clear', '清空')}
               </button>
             )}
           </div>
@@ -299,7 +328,7 @@ export function ReviewSummaryModal({
               {body.trim() ? (
                 <Markdown className="text-slate-200">{body}</Markdown>
               ) : (
-                <p className="text-xs text-slate-600">（暂无总评内容）</p>
+                <p className="text-xs text-slate-600">{tr('(No summary yet)', '（暂无总评内容）')}</p>
               )}
             </div>
           ) : (
@@ -312,8 +341,11 @@ export function ReviewSummaryModal({
               rows={11}
               placeholder={
                 selectedCount === 0 && eventType !== 'APPROVE'
-                  ? '尚未勾选行内意见：可手动撰写总评，或将上方结论切为 Approve 让 AI 生成 LGTM 总结…'
-                  : '手动撰写，或点击上方「AI 生成总结」…'
+                  ? tr(
+                      'No inline comments selected: write a summary manually, or switch verdict to Approve to let AI generate an LGTM summary…',
+                      '尚未勾选行内意见：可手动撰写总评，或将上方结论切为 Approve 让 AI 生成 LGTM 总结…',
+                    )
+                  : tr('Write manually, or click "Generate with AI" above…', '手动撰写，或点击上方「AI 生成总结」…')
               }
               className="mono h-[260px] w-full resize-none rounded-md border border-[#2a3247] bg-[#0f1420] px-3 py-2 text-[13px] text-slate-200 outline-none focus:border-[#4a6dd6]"
             />
@@ -323,7 +355,7 @@ export function ReviewSummaryModal({
           <div className="mt-3 flex flex-wrap items-center gap-2">
             {savedAt && (
               <span className="flex items-center gap-1 text-xs text-emerald-400">
-                <Check className="h-3.5 w-3.5" /> 已保存草稿（{savedAt}）
+                <Check className="h-3.5 w-3.5" /> {tr('Draft saved ({time})', '已保存草稿（{time}）', { time: savedAt })}
               </span>
             )}
             <div className="ml-auto flex items-center gap-2">
@@ -332,7 +364,7 @@ export function ReviewSummaryModal({
                 onClick={onClose}
                 className="rounded-md px-3 py-1.5 text-xs text-slate-400 hover:text-slate-200"
               >
-                关闭
+                {tr('Close', '关闭')}
               </button>
               <button
                 type="button"
@@ -350,7 +382,11 @@ export function ReviewSummaryModal({
                 ) : savedAt ? (
                   <Check className="h-3.5 w-3.5" />
                 ) : null}
-                {save.isPending ? '保存中...' : savedAt ? '已保存草稿' : '保存总结草稿'}
+                {save.isPending
+                  ? tr('Saving...', '保存中...')
+                  : savedAt
+                    ? tr('Draft Saved', '已保存草稿')
+                    : tr('Save Draft', '保存总结草稿')}
               </button>
               {onProceedToPublish && (
                 <button
@@ -359,7 +395,7 @@ export function ReviewSummaryModal({
                   disabled={save.isPending}
                   className="flex items-center gap-1 rounded-md bg-[#3b62d9] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#4a72e8] disabled:opacity-50"
                 >
-                  去发布 Review <ArrowRight className="h-3.5 w-3.5" />
+                  {tr('Proceed to Publish', '去发布 Review')} <ArrowRight className="h-3.5 w-3.5" />
                 </button>
               )}
             </div>
@@ -370,27 +406,33 @@ export function ReviewSummaryModal({
         <div className="flex h-[460px] min-w-0 flex-col rounded-lg border border-[#2a3247] bg-[#0f1420]">
           <div className="flex shrink-0 items-center gap-1.5 border-b border-[#2a3247] px-3 py-2 text-xs font-medium text-slate-300">
             <MessageSquare className="h-3.5 w-3.5 text-[#8db2ff]" />
-            与 AI 讨论并打磨总评
+            {tr('Discuss & Refine Summary with AI', '与 AI 讨论并打磨总评')}
           </div>
 
           <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3">
             {chatTurns.length === 0 && chatStreaming === null && (
               <div className="space-y-2.5 py-4">
                 <p className="text-center text-xs text-slate-500">
-                  对总评语气、语言或 Review 结论有想法？直接让 AI 帮你改写或评估：
+                  {tr(
+                    'Want to adjust tone, language, or verdict? Ask AI to rewrite or advise:',
+                    '对总评语气、语言或 Review 结论有想法？直接让 AI 帮你改写或评估：',
+                  )}
                 </p>
                 <div className="flex flex-wrap justify-center gap-1.5">
-                  {QUICK_PROMPTS.map((q) => (
-                    <button
-                      key={q}
-                      type="button"
-                      disabled={discuss.isPending}
-                      onClick={() => discuss.mutate(q)}
-                      className="rounded-full border border-[#2a3247] bg-[#141a28] px-2.5 py-1 text-[11px] text-slate-300 hover:border-[#3b62d9] hover:text-white disabled:opacity-50"
-                    >
-                      {q}
-                    </button>
-                  ))}
+                  {QUICK_PROMPTS.map((q) => {
+                    const label = tr(q.en, q.zh);
+                    return (
+                      <button
+                        key={q.en}
+                        type="button"
+                        disabled={discuss.isPending}
+                        onClick={() => discuss.mutate(label)}
+                        className="rounded-full border border-[#2a3247] bg-[#141a28] px-2.5 py-1 text-[11px] text-slate-300 hover:border-[#3b62d9] hover:text-white disabled:opacity-50"
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -422,10 +464,14 @@ export function ReviewSummaryModal({
                     {turn.role === 'assistant' && turn.suggestedRevision && (
                       <div className="mt-2 rounded-md border border-[#2d3b5c] bg-[#0d1220] p-2.5">
                         <div className="mb-1 flex items-center justify-between gap-2">
-                          <span className="text-[11px] font-medium text-[#8db2ff]">建议修订后的总评</span>
+                          <span className="text-[11px] font-medium text-[#8db2ff]">
+                            {tr('Suggested Revised Summary', '建议修订后的总评')}
+                          </span>
                           {turn.suggestedRevision.eventType && (
                             <span className="rounded bg-[#1f2b45] px-1.5 py-0.5 text-[10px] text-[#93c5fd]">
-                              结论：{turn.suggestedRevision.eventType}
+                              {tr('Verdict: {verdict}', '结论：{verdict}', {
+                                verdict: turn.suggestedRevision.eventType,
+                              })}
                             </span>
                           )}
                         </div>
@@ -445,10 +491,10 @@ export function ReviewSummaryModal({
                         >
                           {isApplied ? (
                             <>
-                              <Check className="h-3 w-3" /> 已应用并保存
+                              <Check className="h-3 w-3" /> {tr('Applied & saved', '已应用并保存')}
                             </>
                           ) : (
-                            '一键应用到左侧总评'
+                            tr('Apply revision to summary', '一键应用到左侧总评')
                           )}
                         </button>
                       </div>
@@ -464,7 +510,7 @@ export function ReviewSummaryModal({
                   <div className="whitespace-pre-wrap">{chatStreaming}</div>
                 ) : (
                   <span className="flex items-center gap-1.5 text-slate-400">
-                    <Loader2 className="h-3 w-3 animate-spin" /> AI 思考中...
+                    <Loader2 className="h-3 w-3 animate-spin" /> {tr('AI is thinking...', 'AI 思考中...')}
                   </span>
                 )}
               </div>
@@ -484,7 +530,10 @@ export function ReviewSummaryModal({
                   }
                 }}
                 rows={2}
-                placeholder="如：改成英文 / 结论选 RC 合适吗？(⌘+Enter)"
+                placeholder={tr(
+                  'e.g. Make it more concise / Should this be Request Changes? (⌘+Enter)',
+                  '如：改成英文 / 结论选 RC 合适吗？(⌘+Enter)',
+                )}
                 className="min-w-0 flex-1 resize-none rounded-md border border-[#2a3247] bg-[#141a28] px-2.5 py-1.5 text-xs text-slate-200 outline-none placeholder:text-slate-600 focus:border-[#4a6dd6]"
               />
               <button
@@ -495,7 +544,7 @@ export function ReviewSummaryModal({
                   setChatInput('');
                 }}
                 className="flex shrink-0 items-center justify-center rounded-md bg-[#3b62d9] px-3 text-white hover:bg-[#4a72e8] disabled:opacity-50"
-                title="发送"
+                title={tr('Send', '发送')}
               >
                 <Send className="h-3.5 w-3.5" />
               </button>

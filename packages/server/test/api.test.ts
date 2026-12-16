@@ -409,7 +409,7 @@ describe('publish-review flow', () => {
       commentIds: [valid.id, outdated.id],
     });
     expect(rejected.status).toBe(400);
-    expect((rejected.json as { error: { message: string } }).error.message).toContain('过期');
+    expect((rejected.json as { error: { message: string } }).error.message).toContain('outdated');
 
     // 仅合法意见：发布成功并回写状态
     const ok = await apiJson('POST', `/api/prs/${repoId}/5/publish-review`, {
@@ -456,7 +456,7 @@ describe('manual comment creation', () => {
     // 9999 远离 diff → 降级文件级
     expect(comment.anchorType).toBe('file');
     expect(comment.selectedForPublish).toBe(false);
-    expect(comment.lineAdjustedNote).toContain('降级');
+    expect(comment.lineAdjustedNote).toContain('downgraded');
 
     // 行内合法意见
     const res2 = await apiJson('POST', `/api/prs/${repoId}/5/comments`, {

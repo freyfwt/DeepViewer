@@ -5,10 +5,12 @@ import { ArrowRight, GitPullRequest, History, Search } from 'lucide-react';
 import type { AnalyzedPrItem } from '@deepviewer/shared';
 import { api } from '../lib/api.js';
 import { qk } from '../lib/query-keys.js';
+import { formatDateTime, useI18n } from '../i18n/index.js';
 
 type ArtifactFilter = 'all' | 'summary' | 'explanation' | 'comment';
 
 export function AnalyzedPrsPage() {
+  const { lang, tr } = useI18n();
   const navigate = useNavigate();
   const [artifactFilter, setArtifactFilter] = useState<ArtifactFilter>('all');
   const [repoFilter, setRepoFilter] = useState<string>('all');
@@ -51,7 +53,7 @@ export function AnalyzedPrsPage() {
       <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-[#1e2536] px-5 py-3">
         <h1 className="flex items-center gap-2 text-[15px] font-semibold text-slate-100">
           <History className="h-4 w-4 text-[#8db2ff]" />
-          已分析 PR
+          {tr('Analyzed PRs', '已分析 PR')}
           <span className="rounded bg-[#1b2334] px-1.5 py-0.5 text-xs font-normal text-slate-400">
             {allItems.length}
           </span>
@@ -59,10 +61,10 @@ export function AnalyzedPrsPage() {
         <div className="flex rounded-md border border-[#2a3247] p-0.5 text-[13px]">
           {(
             [
-              ['all', '全部'],
-              ['summary', '已摘要'],
-              ['explanation', '已导读'],
-              ['comment', '已检视'],
+              ['all', tr('All', '全部')],
+              ['summary', tr('Summarized', '已摘要')],
+              ['explanation', tr('Walkthrough', '已导读')],
+              ['comment', tr('Reviewed', '已检视')],
             ] as Array<[ArtifactFilter, string]>
           ).map(([val, label]) => (
             <button
@@ -82,7 +84,7 @@ export function AnalyzedPrsPage() {
             onChange={(e) => setRepoFilter(e.target.value)}
             className="rounded-md border border-[#2a3247] bg-[#0f1420] px-2.5 py-1.5 text-xs text-slate-300 outline-none"
           >
-            <option value="all">全部仓库</option>
+            <option value="all">{tr('All repositories', '全部仓库')}</option>
             {repoOptions.map(([id, slug]) => (
               <option key={id} value={id}>
                 {slug}
@@ -95,19 +97,22 @@ export function AnalyzedPrsPage() {
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="搜索仓库 / PR 号 / 标题 / 作者"
+            placeholder={tr('Search repo / PR # / title / author', '搜索仓库 / PR 号 / 标题 / 作者')}
             className="w-full rounded-md border border-[#2a3247] bg-[#0f1420] py-1.5 pl-8 pr-3 text-[13px] outline-none placeholder:text-slate-600 focus:border-[#4a6dd6]"
           />
         </div>
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto p-4">
-        {query.isLoading && <p className="py-10 text-center text-sm text-slate-500">加载中...</p>}
+        {query.isLoading && <p className="py-10 text-center text-sm text-slate-500">{tr('Loading...', '加载中...')}</p>}
         {!query.isLoading && items.length === 0 && (
           <p className="py-16 text-center text-sm text-slate-500">
             {allItems.length === 0
-              ? '还没有分析过的 PR。打开任意 PR 生成摘要、代码导读或代码检视后会自动收录在这里。'
-              : '没有符合当前筛选条件的 PR'}
+              ? tr(
+                  'No analyzed PRs yet. Open any PR to generate a summary, Code Walkthrough, or Code Review and it will appear here.',
+                  '还没有分析过的 PR。打开任意 PR 生成摘要、代码导读或代码检视后会自动收录在这里。',
+                )
+              : tr('No PRs match the current filters', '没有符合当前筛选条件的 PR')}
           </p>
         )}
         <div className="space-y-2">
@@ -123,7 +128,9 @@ export function AnalyzedPrsPage() {
                     ? 'text-purple-400'
                     : item.state === 'closed'
                       ? 'text-red-400'
-                      : 'text-emerald-500'
+                      : item.isDraft
+                        ? 'text-slate-400'
+                        : 'text-emerald-500'
                 }`}
               />
               <div className="min-w-0 flex-1">
@@ -144,32 +151,44 @@ export function AnalyzedPrsPage() {
                   <span className="mono">
                     {item.headRef} → {item.baseRef}
                   </span>
-                  <span>最近分析 {new Date(item.lastAnalyzedAt).toLocaleString()}</span>
+                  <span>
+                    {tr('Last analyzed {time}', '最近分析 {time}', {
+                      time: formatDateTime(item.lastAnalyzedAt, lang),
+                    })}
+                  </span>
                   {item.localStatus.hasSummary && (
-                    <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-sky-400">已摘要</span>
+                    <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-sky-400">
+                      {tr('Summarized', '已摘要')}
+                    </span>
                   )}
                   {item.explanationCount > 0 && (
                     <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-400">
-                      已导读 {item.explanationCount} 文件
+                      {tr('Walkthrough ({count} files)', '已导读 {count} 文件', { count: item.explanationCount })}
                     </span>
                   )}
                   {item.reviewedFileCount > 0 && item.commentCount === 0 && (
                     <span className="rounded bg-emerald-500/12 px-1.5 py-0.5 text-emerald-400">
-                      已检视 {item.reviewedFileCount} 文件 · 无问题
+                      {tr('Reviewed ({count} files · Clean)', '已检视 {count} 文件 · 无问题', {
+                        count: item.reviewedFileCount,
+                      })}
                     </span>
                   )}
                   {item.commentCount > 0 && (
                     <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-violet-300">
-                      意见 {item.commentCount} 条
+                      {tr('{count} comments', '意见 {count} 条', { count: item.commentCount })}
                     </span>
                   )}
                   {item.localStatus.selectedCommentCount > 0 && (
                     <span className="rounded bg-[#3b62d9]/20 px-1.5 py-0.5 text-[#8db2ff]">
-                      待发布 {item.localStatus.selectedCommentCount} 条
+                      {tr('{count} selected', '待发布 {count} 条', {
+                        count: item.localStatus.selectedCommentCount,
+                      })}
                     </span>
                   )}
                   {item.localStatus.hasNewCommits && (
-                    <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-400">有新提交</span>
+                    <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-400">
+                      {tr('New commits', '有新提交')}
+                    </span>
                   )}
                 </div>
               </div>
@@ -180,7 +199,7 @@ export function AnalyzedPrsPage() {
                 }}
                 className="flex shrink-0 items-center gap-1 self-center rounded-md border border-[#2a3247] bg-[#161c2a] px-2.5 py-1.5 text-xs text-slate-300 hover:border-[#3b62d9] hover:text-white"
               >
-                详情 <ArrowRight className="h-3 w-3" />
+                {tr('Details', '详情')} <ArrowRight className="h-3 w-3" />
               </button>
             </div>
           ))}

@@ -3,6 +3,7 @@ import { SuggestedCommentSchema } from '@deepviewer/shared';
 import type { AgentInternalEvent, AgentTaskInput, ResolvedProviderConfig } from '../types.js';
 import { runStreamingToolLoop, createLlmClientFor } from '../builtin.provider.js';
 import { createToolExecutor, describeLegalLines } from '../tools.js';
+import { buildLanguagePolicyBlock, composeSystemPrompt, resolveAiLanguages } from '../prompt-composer.js';
 
 /** 解析助手回复末尾的可选 <suggested_comment> 标记块（当讨论发现新问题时一键转为检视意见） */
 export function parseSuggestedComment(text: string): SuggestedComment | null {
@@ -31,9 +32,12 @@ export function stripSuggestedComment(text: string): string {
 
 function renderFileDiffSnippet(
   file: DiffFile | undefined,
+  isZh: boolean,
   lineRange?: { startLine: number | null; endLine: number | null },
 ): string {
-  if (!file || file.hunks.length === 0) return '（该文件无内容级 Diff）';
+  if (!file || file.hunks.length === 0) {
+    return isZh ? '（该文件无内容级 Diff）' : '(No content-level diff for this file)';
+  }
   const maxChars = 14_000;
   const parts: string[] = [];
   for (const hunk of file.hunks) {
@@ -59,8 +63,14 @@ function renderFileDiffSnippet(
       .join('\n');
     parts.push(`${hunk.header}\n${body}`);
   }
-  const joined = parts.join('\n\n') || '（指定区间无直接 Diff，请用工具读取完整代码）';
-  return joined.length > maxChars ? `${joined.slice(0, maxChars)}\n...（Diff 过长已截断，可用 read_file 查看其余部分）` : joined;
+  const joined =
+    parts.join('\n\n') ||
+    (isZh
+      ? '（指定区间无直接 Diff，请用工具读取完整代码）'
+      : '(No direct diff in the specified range; use tools to read the full code)');
+  return joined.length > maxChars
+    ? `${joined.slice(0, maxChars)}\n${isZh ? '...（Diff 过长已截断，可用 read_file 查看其余部分）' : '...(Diff truncated due to length; use read_file to inspect the rest)'}`
+    : joined;
 }
 
 export async function runContextDiscussTask(
@@ -70,6 +80,8 @@ export async function runContextDiscussTask(
   emit: (event: AgentInternalEvent) => void | Promise<void>,
 ): Promise<void> {
   const { ctx, targetType, filePath, explanationBlock, fileReview, history, userMessage } = input;
+  const uiLang = ctx.uiLang ?? 'en';
+  const aiLanguages = resolveAiLanguages(ctx);
   const executor = createToolExecutor({
     worktreeDir: ctx.worktreeDir,
     bareDir: ctx.bareDir,
@@ -79,55 +91,58 @@ export async function runContextDiscussTask(
   const file = ctx.diffFiles.find((f) => f.path === filePath);
   const diffSnippet =
     targetType === 'explanation' && explanationBlock && explanationBlock.granularity === 'chunk'
-      ? renderFileDiffSnippet(file, {
+      ? renderFileDiffSnippet(file, false, {
           startLine: explanationBlock.startLine,
           endLine: explanationBlock.endLine,
         })
-      : renderFileDiffSnippet(file);
+      : renderFileDiffSnippet(file, false);
   const legalLinesHint = file ? describeLegalLines(file) : '';
 
   const isFileReview = targetType === 'file_review';
-  const system = isFileReview
-    ? `你是参与代码评审复核的资深工程师。此前 AI 对该文件检视后结论为「未发现确凿问题」，用户正在追问或质疑某些细节。请基于仓库真实代码回答（可现场调用只读工具核实调用方、类型定义、边界条件与历史提交），敢于承认漏检并举证。
-
-回复要求：
-1. 直接、简洁、有代码证据（引用 文件路径:行号）。
-2. 如果讨论后确认确实存在值得提给 PR 作者的真实缺陷/改进点，可在回复末尾附带可选标记块（否则不要输出）：
+  const system = composeSystemPrompt({
+    roleAndRules: isFileReview
+      ? 'You are a senior engineer participating in a follow-up code review check. AI previously reviewed this file and found no concrete issues, and the reviewer is questioning or probing specific details. Answer based on actual repository code (use read-only tools to verify callers, type definitions, edge cases, and commit history), and be willing to admit missed defects with concrete evidence. Be direct, concise, and evidence-based (cite filePath:lineNumber).'
+      : 'You are a senior architect helping an engineer deeply understand a PR\'s code changes. The reviewer is asking follow-up questions about the AI code walkthrough card below, upstream/downstream impact, or potential risks. Answer using actual repository code (use read-only tools to inspect callers, interfaces, base code, and commit history). Be clear, structured, and evidence-based (cite filePath:lineNumber).',
+    languagePolicy: buildLanguagePolicyBlock({
+      taskKind: isFileReview ? 'context_discuss_review' : 'context_discuss_explanation',
+      aiLanguages,
+    }),
+    outputContract: isFileReview
+      ? `Respond in normal Markdown (do not wrap the entire reply in JSON).
+If the discussion confirms a real defect or worthwhile improvement for the PR author, append this optional tag block at the very end of your reply (omit otherwise):
 <suggested_comment>
-{"side":"RIGHT","startLine":42,"endLine":48,"severity":"bug","title":"一句话结论","body":"包含因果与修改建议的完整意见"}
+{"side":"RIGHT","startLine":42,"endLine":48,"severity":"bug","title":"One-sentence finding","body":"Full comment with root cause and fix suggestion"}
 </suggested_comment>
-其中 startLine/endLine 须尽量落在合法 Diff 行号内（文件级可填 null），severity 取 blocker|bug|suggestion|nitpick|question。`
-    : `你是帮助工程师深入理解 PR 代码改动的资深架构师。用户正在围绕下方「AI 代码导读」卡片进一步追问细节、上下游影响或潜在风险，请结合仓库真实代码回答（可调用只读工具查阅调用方、接口定义、基线代码与历史提交）。
-
-回复要求：
-1. 清晰、有条理、有代码证据（引用 文件路径:行号）。
-2. 若在深入追问过程中意外发现了确实需要反馈给 PR 作者的缺陷或风险，可在回复末尾附带可选标记块（常规答疑无需输出）：
+Keep startLine/endLine within legal diff lines when possible (use null for file-level), and set severity to blocker|bug|suggestion|nitpick|question.`
+      : `Respond in normal Markdown (do not wrap the entire reply in JSON).
+If the follow-up uncovers a concrete defect or risk that should be reported to the PR author, append this optional tag block at the very end of your reply (omit for normal Q&A):
 <suggested_comment>
-{"side":"RIGHT","startLine":42,"endLine":48,"severity":"bug","title":"一句话结论","body":"包含因果与修改建议的完整意见"}
-</suggested_comment>`;
+{"side":"RIGHT","startLine":42,"endLine":48,"severity":"bug","title":"One-sentence finding","body":"Full comment with root cause and fix suggestion"}
+</suggested_comment>`,
+  });
 
   const targetContext = isFileReview
-    ? `## 讨论对象：AI 已检视（未发现问题）的文件
-PR：#${ctx.prMeta.prNumber} ${ctx.prMeta.title}
-文件：${filePath}
-${fileReview?.model ? `检视模型：${fileReview.model}` : ''}
-${fileReview?.trace ? `此前查证摘要：共 ${fileReview.trace.steps} 轮，工具调用 ${fileReview.trace.toolCalls.length} 次${fileReview.trace.toolCalls.length > 0 ? `（${fileReview.trace.toolCalls.slice(0, 8).join('；')}）` : ''}` : ''}`
-    : `## 讨论对象：AI 代码导读卡片
-PR：#${ctx.prMeta.prNumber} ${ctx.prMeta.title}
-文件：${filePath}
-范围：${explanationBlock?.granularity === 'chunk' ? `${explanationBlock.side}:${explanationBlock.startLine}-${explanationBlock.endLine}` : '文件级'}
-导读标题：${explanationBlock?.title ?? '文件导读'}
-导读说明：
-${explanationBlock?.content ?? '（无）'}
-业务意义：
-${explanationBlock?.meaning ?? '（无）'}`;
+    ? `## Target: File Reviewed by AI (No Issues Found)
+PR: #${ctx.prMeta.prNumber} ${ctx.prMeta.title}
+File: ${filePath}
+${fileReview?.model ? `Review model: ${fileReview.model}` : ''}
+${fileReview?.trace ? `Prior verification trace: ${fileReview.trace.steps} steps, ${fileReview.trace.toolCalls.length} tool calls${fileReview.trace.toolCalls.length > 0 ? ` (${fileReview.trace.toolCalls.slice(0, 8).join('; ')})` : ''}` : ''}`
+    : `## Target: AI Code Walkthrough Card
+PR: #${ctx.prMeta.prNumber} ${ctx.prMeta.title}
+File: ${filePath}
+Scope: ${explanationBlock?.granularity === 'chunk' ? `${explanationBlock.side}:${explanationBlock.startLine}-${explanationBlock.endLine}` : 'File-level'}
+Walkthrough title: ${explanationBlock?.title ?? 'File walkthrough'}
+Explanation:
+${explanationBlock?.content ?? '(None)'}
+Purpose & impact:
+${explanationBlock?.meaning ?? '(None)'}`;
 
   const user = `${targetContext}
 
-## 对应 Diff 片段
+## Relevant Diff Snippet
 ${diffSnippet}
-${legalLinesHint ? `\n## 合法评论行号参考\n${legalLinesHint}\n` : ''}
-## 用户提问
+${legalLinesHint ? `\n## Legal Comment Line Reference\n${legalLinesHint}\n` : ''}
+## User Question
 ${userMessage}`;
 
   const messages = history.map((m) => ({ role: m.role, content: m.content }));
@@ -142,6 +157,7 @@ ${userMessage}`;
     executeTool: (name, argsJson, sig) => executor.execute(name, argsJson, sig),
     signal,
     maxToolSteps: providerConfig.maxToolSteps,
+    uiLang,
     onEvent: async (event) => {
       if (
         event.type === 'tool_call' ||

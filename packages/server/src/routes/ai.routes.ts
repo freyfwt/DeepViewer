@@ -42,7 +42,7 @@ interface LoadedPr {
 
 function loadPr(repoId: string, prNumber: number): LoadedPr {
   const repo = getRepo(repoId);
-  if (!repo) throw notFoundError('仓库不存在');
+  if (!repo) throw notFoundError('Repository not found');
   const prRow = requirePrByNumber(repo.id, prNumber);
   return { repo, prNumber, prRow };
 }
@@ -56,14 +56,19 @@ function paths(repo: LoadedPr['repo'], prNumber: number) {
   };
 }
 
-/** Worktree 未就绪时先自动同步 */
+/** Auto-sync worktree if not ready yet */
 async function ensureSynced(
   loaded: LoadedPr,
   signal: AbortSignal,
   onMessage: (msg: string) => Promise<void>,
 ) {
   if (loaded.prRow.worktreeHeadSha === loaded.prRow.headSha) return;
-  await onMessage('本地 Worktree 尚未就绪，正在自动同步...');
+  const isZh = getSettings().uiLang === 'zh';
+  await onMessage(
+    isZh
+      ? '本地 Worktree 尚未就绪，正在自动同步...'
+      : 'Local worktree is not ready yet; syncing automatically...',
+  );
   await syncPrWorktree({ repoId: loaded.repo.id, prNumber: loaded.prNumber, signal });
   loaded.prRow = requirePrByNumber(loaded.repo.id, loaded.prNumber);
 }
@@ -80,6 +85,7 @@ async function loadDiffFiles(loaded: LoadedPr): Promise<{ files: DiffFile[]; mer
 }
 
 function buildContext(loaded: LoadedPr, diffFiles: DiffFile[], mergeBaseSha: string): PrContext {
+  const settings = getSettings();
   const { worktreeDir, bareDir } = paths(loaded.repo, loaded.prNumber);
   return {
     prMeta: rowToDetailMeta(loaded.prRow, loaded.repo.id),
@@ -89,6 +95,8 @@ function buildContext(loaded: LoadedPr, diffFiles: DiffFile[], mergeBaseSha: str
     mergeBaseSha,
     headSha: loaded.prRow.headSha,
     diffFiles,
+    uiLang: settings.uiLang,
+    aiLanguages: settings.aiLanguages,
   };
 }
 
@@ -101,11 +109,11 @@ function resolveProvider(
     throw new AppError(
       400,
       'LLM_PROVIDER_NOT_CONFIGURED',
-      '尚未配置 AI 模型，请先在设置页添加 Provider',
+      'No AI model provider is configured yet. Please add a provider in Settings.',
     );
   }
   const resolved = resolveProviderWithKey(id);
-  if (!resolved) throw notFoundError('Provider 不存在');
+  if (!resolved) throw notFoundError('Provider not found');
   return { ...resolved.config, apiKey: resolved.apiKey };
 }
 
@@ -149,7 +157,7 @@ async function consumeTaskEvents(
 // ---------- PR 概览摘要（SSE） ----------
 
 const summaryBodySchema = z.object({
-  lang: SummaryLangSchema.default('zh'),
+  lang: SummaryLangSchema.optional(),
   providerId: z.string().optional(),
   force: z.boolean().optional(),
 });
@@ -158,14 +166,16 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/summary', async (c) => {
   const repoId = c.req.param('repoId');
   const prNumber = Number(c.req.param('prNumber'));
   const parsed = summaryBodySchema.safeParse(await c.req.json().catch(() => ({})));
-  if (!parsed.success) throw validationError('参数不正确', parsed.error.issues);
-  const { lang, providerId, force } = parsed.data;
+  if (!parsed.success) throw validationError('Invalid request parameters', parsed.error.issues);
+  const { lang: requestedLang, providerId, force } = parsed.data;
 
   return runSseTask(
     c,
     'summary',
     async ({ signal, emit, taskId }) => {
     const settings = getSettings();
+    const isZh = settings.uiLang === 'zh';
+    const lang = requestedLang ?? settings.defaultSummaryLang ?? 'en';
     const loaded = loadPr(repoId, prNumber);
 
     // 缓存命中（同 headSha + lang）
@@ -198,7 +208,7 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/summary', async (c) => {
         reason: string;
       }>;
     };
-    if (!output) throw new AppError(502, 'LLM_API_ERROR', '模型未返回摘要结果');
+    if (!output) throw new AppError(502, 'LLM_API_ERROR', 'Model did not return a summary result');
     const summary = saveSummary({
       prId: loaded.prRow.id,
       headSha: loaded.prRow.headSha,
@@ -209,7 +219,12 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/summary', async (c) => {
       readingOrder: output.readingOrder,
     });
     await emit({ type: 'pr_summary', taskId, summary });
-    return { stats: usage, summary: `摘要已生成（覆盖 ${output.readingOrder.length} 个文件）` };
+    return {
+      stats: usage,
+      summary: isZh
+        ? `摘要已生成（覆盖 ${output.readingOrder.length} 个文件）`
+        : `Summary generated (covering ${output.readingOrder.length} files)`,
+    };
     },
     { scopeKey: `${repoId}:${prNumber}`, detachOnDisconnect: true },
   );
@@ -227,7 +242,7 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/explain', async (c) => {
   const repoId = c.req.param('repoId');
   const prNumber = Number(c.req.param('prNumber'));
   const parsed = explainBodySchema.safeParse(await c.req.json().catch(() => ({})));
-  if (!parsed.success) throw validationError('参数不正确', parsed.error.issues);
+  if (!parsed.success) throw validationError('Invalid request parameters', parsed.error.issues);
   const { filePaths, providerId, force } = parsed.data;
 
   return runSseTask(
@@ -235,6 +250,7 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/explain', async (c) => {
     'explain',
     async ({ signal, emit, taskId }) => {
     const settings = getSettings();
+    const isZh = settings.uiLang === 'zh';
     const loaded = loadPr(repoId, prNumber);
     const providerConfig = resolveProvider(providerId, settings.defaultExplainProviderId);
     await ensureSynced(loaded, signal, async (msg) => {
@@ -281,8 +297,12 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/explain', async (c) => {
       total: pending.length,
       message:
         nonBusinessBatches.length > 0
-          ? `待导读 ${pending.length} 个文件（${businessPending.length} 业务并发 + ${nonBusinessPending.length} 非业务批量）`
-          : `待导读文件数：${pending.length}`,
+          ? isZh
+            ? `待导读 ${pending.length} 个文件（${businessPending.length} 业务并发 + ${nonBusinessPending.length} 非业务批量）`
+            : `${pending.length} files to explain (${businessPending.length} business in parallel + ${nonBusinessPending.length} non-business batched)`
+          : isZh
+            ? `待导读文件数：${pending.length}`
+            : `Files to explain: ${pending.length}`,
     });
 
     const limit = pLimit(4);
@@ -337,7 +357,9 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/explain', async (c) => {
               stage: 'explain',
               current: completed,
               total: pending.length,
-              message: `已完成 ${batch.length} 个非业务文件批量导读`,
+              message: isZh
+                ? `已完成 ${batch.length} 个非业务文件批量导读`
+                : `Completed batch explanation for ${batch.length} non-business files`,
             });
           } catch (err) {
             if (signal.aborted) return;
@@ -373,7 +395,7 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/explain', async (c) => {
               granularityMode: 'file' | 'chunk';
               blocks: ExplanationBlock[];
             };
-            if (!output) throw new Error('模型未返回导读结果');
+            if (!output) throw new Error('Model did not return an explanation result');
             const explanation = upsertExplanation({
               prId: loaded.prRow.id,
               headSha: loaded.prRow.headSha,
@@ -392,7 +414,7 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/explain', async (c) => {
               stage: 'explain',
               current: completed,
               total: pending.length,
-              message: `${file.path} 导读完成`,
+              message: isZh ? `${file.path} 导读完成` : `Explained ${file.path}`,
             });
           } catch (err) {
             if (signal.aborted) return;
@@ -417,15 +439,23 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/explain', async (c) => {
         stage: 'explain-failed',
         current: completed,
         total: pending.length,
-        message: `${failures.length} 个文件导读失败：${failures.join('；').slice(0, 300)}`,
+        message: isZh
+          ? `${failures.length} 个文件导读失败：${failures.join('；').slice(0, 300)}`
+          : `${failures.length} file(s) failed to explain: ${failures.join('; ').slice(0, 300)}`,
       });
     }
     const summaryText =
       pending.length === 0
-        ? `全部 ${targets.length} 个文件均已命中导读缓存`
+        ? isZh
+          ? `全部 ${targets.length} 个文件均已命中导读缓存`
+          : `All ${targets.length} files served from explanation cache`
         : failures.length > 0
-          ? `导读完成 ${completed}/${pending.length} 个文件，${failures.length} 个失败`
-          : `全部 ${completed} 个待导读文件已完成`;
+          ? isZh
+            ? `导读完成 ${completed}/${pending.length} 个文件，${failures.length} 个失败`
+            : `Explained ${completed}/${pending.length} files (${failures.length} failed)`
+          : isZh
+            ? `全部 ${completed} 个待导读文件已完成`
+            : `Completed explanation for all ${completed} files`;
     return { stats: totalUsage, summary: summaryText };
     },
     { scopeKey: `${repoId}:${prNumber}`, detachOnDisconnect: true },
@@ -487,7 +517,7 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
   const repoId = c.req.param('repoId');
   const prNumber = Number(c.req.param('prNumber'));
   const parsed = reviewBodySchema.safeParse(await c.req.json().catch(() => ({})));
-  if (!parsed.success) throw validationError('参数不正确', parsed.error.issues);
+  if (!parsed.success) throw validationError('Invalid request parameters', parsed.error.issues);
   const { filePaths, providerId, clearPreviousAi, force } = parsed.data;
 
   return runSseTask(
@@ -495,6 +525,7 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
     'review',
     async ({ signal, emit, taskId }) => {
     const settings = getSettings();
+    const isZh = settings.uiLang === 'zh';
     const loaded = loadPr(repoId, prNumber);
     const providerConfig = resolveProvider(providerId, settings.defaultReviewProviderId);
 
@@ -507,7 +538,9 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
         stage: 'clear',
         current: 0,
         total: 1,
-        message: `已清除 ${removed} 条未发布的旧 AI 意见与旧检视标记`,
+        message: isZh
+          ? `已清除 ${removed} 条未发布的旧 AI 意见与旧检视标记`
+          : `Cleared ${removed} unpublished AI comment(s) and previous review records`,
       });
     }
 
@@ -553,8 +586,12 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
     if (pendingTargets.length === 0) {
       const msg =
         targets.length === 0
-          ? '无需要检视的文本改动文件'
-          : `全部 ${targets.length} 个文件均已检视过（如需重跑请选择「强制全量重新执行」）`;
+          ? isZh
+            ? '无需要检视的文本改动文件'
+            : 'No modified text files to review'
+          : isZh
+            ? `全部 ${targets.length} 个文件均已检视过（如需重跑请选择「强制全量重新执行」）`
+            : `All ${targets.length} files have already been reviewed (select "Force full re-run" to run again)`;
       await emit({ type: 'progress', taskId, stage: 'review', current: targets.length, total: targets.length, message: msg });
       return { stats: {}, summary: msg };
     }
@@ -669,7 +706,7 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
         }
       }
     } catch (err) {
-      const errMsg = (err as Error)?.message ?? '检视失败';
+      const errMsg = (err as Error)?.message ?? 'Review failed';
       for (const [fp, file] of remainingRunning.entries()) {
         if (signal.aborted) {
           deleteFileReview(loaded.prRow.id, loaded.prRow.headSha, fp);
@@ -690,11 +727,20 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
       throw err;
     }
 
-    const skipSuffix = skippedCount > 0 ? `（跳过已检视 ${skippedCount} 个）` : '';
+    const skipSuffix =
+      skippedCount > 0
+        ? isZh
+          ? `（跳过已检视 ${skippedCount} 个）`
+          : ` (${skippedCount} already reviewed, skipped)`
+        : '';
     const reviewSummary =
       emittedComments === 0
-        ? `已审查 ${pendingTargets.length} 个文件${skipSuffix}，未发现确凿问题`
-        : `已审查 ${pendingTargets.length} 个文件${skipSuffix}，共检出 ${emittedComments} 条意见`;
+        ? isZh
+          ? `已审查 ${pendingTargets.length} 个文件${skipSuffix}，未发现确凿问题`
+          : `Reviewed ${pendingTargets.length} file(s)${skipSuffix}; no confirmed issues found`
+        : isZh
+          ? `已审查 ${pendingTargets.length} 个文件${skipSuffix}，共检出 ${emittedComments} 条意见`
+          : `Reviewed ${pendingTargets.length} file(s)${skipSuffix}; found ${emittedComments} comment(s)`;
     return { stats: usage, summary: reviewSummary };
     },
     { scopeKey: `${repoId}:${prNumber}`, detachOnDisconnect: true },

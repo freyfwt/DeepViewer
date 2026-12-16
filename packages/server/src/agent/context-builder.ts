@@ -64,7 +64,7 @@ export function buildExpandedFileContext(
   if (totalLines <= maxFullLines) {
     const rendered = allLines.map((line, i) => `L${i + 1}: ${line}`).join('\n');
     if (rendered.length <= maxChars) {
-      return `（完整文件，共 ${totalLines} 行）\n${rendered}`;
+      return `(Full file, ${totalLines} lines)\n${rendered}`;
     }
   }
 
@@ -102,13 +102,15 @@ export function buildExpandedFileContext(
     }
   }
 
-  const out: string[] = [`（文件共 ${totalLines} 行，已预加载文件头及改动周边 ±${contextRadius} 行上下文）`];
+  const out: string[] = [
+    `(File has ${totalLines} lines; preloaded header and ±${contextRadius} lines around changes)`,
+  ];
   let used = out[0]!.length;
   let lastEnd = 0;
 
   for (const w of merged) {
     if (lastEnd > 0 && w.start > lastEnd + 1) {
-      const gap = `... (省略 L${lastEnd + 1}-L${w.start - 1}) ...`;
+      const gap = `... (omitted L${lastEnd + 1}-L${w.start - 1}) ...`;
       if (used + gap.length + 1 > maxChars) break;
       out.push(gap);
       used += gap.length + 1;
@@ -116,7 +118,7 @@ export function buildExpandedFileContext(
     for (let n = w.start; n <= w.end; n += 1) {
       const lineStr = `L${n}: ${allLines[n - 1] ?? ''}`;
       if (used + lineStr.length + 1 > maxChars) {
-        out.push(`... (上下文已达 ${maxChars} 字符预算，剩余行可用 read_file 查阅) ...`);
+        out.push(`... (context reached ${maxChars} char budget; use read_file for remaining lines) ...`);
         return out.join('\n');
       }
       out.push(lineStr);

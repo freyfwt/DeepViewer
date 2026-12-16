@@ -181,7 +181,7 @@ export function createOpenAiResponsesClient(): LlmClient {
         throw new AppError(
           502,
           'LLM_API_ERROR',
-          `LLM API 错误（HTTP ${res.status}）：${text.slice(0, 800) || res.statusText}`,
+          `LLM API error (HTTP ${res.status}): ${text.slice(0, 800) || res.statusText}`,
         );
       }
 
@@ -190,7 +190,7 @@ export function createOpenAiResponsesClient(): LlmClient {
         throw new AppError(
           502,
           'LLM_API_ERROR',
-          `LLM API 错误（HTTP ${res.status}）：${text.slice(0, 800) || res.statusText}`,
+          `LLM API error (HTTP ${res.status}): ${text.slice(0, 800) || res.statusText}`,
         );
       }
 
@@ -266,7 +266,11 @@ export function createOpenAiResponsesClient(): LlmClient {
           const errObj = (parsed['error'] ?? (parsed['response'] as { error?: { message?: string } } | undefined)?.error) as
             | { message?: string }
             | undefined;
-          throw new AppError(502, 'LLM_API_ERROR', `LLM Responses 流错误：${errObj?.message ?? payload.slice(0, 400)}`);
+          throw new AppError(
+            502,
+            'LLM_API_ERROR',
+            `LLM Responses stream error: ${errObj?.message ?? payload.slice(0, 400)}`,
+          );
         }
       }
 

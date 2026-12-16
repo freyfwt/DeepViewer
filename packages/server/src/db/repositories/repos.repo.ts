@@ -101,6 +101,6 @@ export function touchRepoSynced(id: string): void {
 /** 移出关注列表（FK 级联清理 PR 及分析记录） */
 export function deleteRepo(id: string): void {
   const repo = getRepo(id);
-  if (!repo) throw notFoundError('仓库不存在');
+  if (!repo) throw notFoundError('Repository not found');
   getDb().delete(watchedRepos).where(eq(watchedRepos.id, id)).run();
 }

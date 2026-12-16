@@ -43,6 +43,7 @@ import { ContextDiscussionDrawer } from '../components/drawer/ContextDiscussionD
 import { ReviewSummaryModal } from '../components/modals/ReviewSummaryModal.js';
 import { PublishReviewModal } from '../components/modals/PublishReviewModal.js';
 import { cn, SEVERITY_META, FILE_STATUS_META } from '../components/ui/base.js';
+import { useI18n, severityLabel, formatDateTime } from '../i18n';
 
 interface DiffResponse {
   headSha: string;
@@ -77,6 +78,7 @@ export function PrDetailPage() {
   const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
   const initialFile = searchParams.get('file');
+  const { lang, tr } = useI18n();
 
   const store = useWorkbenchStore();
   const diffLayout = useWorkbenchStore((s) => s.diffLayout);
@@ -218,7 +220,12 @@ export function PrDetailPage() {
   const runExplain = async (opts: { force?: boolean; filePaths?: string[] }) => {
     setPageError(null);
     const controller = new AbortController();
-    setRunningTask('explain', { message: '准备导读...', current: 0, total: 0, abortController: controller });
+    setRunningTask('explain', {
+      message: tr('Preparing walkthrough...', '准备导读...'),
+      current: 0,
+      total: 0,
+      abortController: controller,
+    });
     try {
       await consumeSsePost(
         `/api/prs/${repoId}/${prNumber}/explain`,
@@ -259,7 +266,12 @@ export function PrDetailPage() {
       }));
     }
     const controller = new AbortController();
-    setRunningTask('review', { message: '准备检视...', current: 0, total: 0, abortController: controller });
+    setRunningTask('review', {
+      message: tr('Preparing code review...', '准备检视...'),
+      current: 0,
+      total: 0,
+      abortController: controller,
+    });
     try {
       await consumeSsePost(
         `/api/prs/${repoId}/${prNumber}/review`,
@@ -434,17 +446,23 @@ export function PrDetailPage() {
   const discussedComment = diff?.comments.find((c) => c.id === activeDiscussionCommentId) ?? null;
 
   if (diffQuery.isLoading || overviewQuery.isLoading) {
-    return <div className="flex h-full items-center justify-center text-sm text-slate-500">加载工作台数据...</div>;
+    return (
+      <div className="flex h-full items-center justify-center text-sm text-slate-500">
+        {tr('Loading workbench data...', '加载工作台数据...')}
+      </div>
+    );
   }
   if (diffQuery.isError || !diff || !meta) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 p-8">
-        <p className="text-sm text-red-400">{(diffQuery.error as Error)?.message ?? '加载失败'}</p>
+        <p className="text-sm text-red-400">
+          {(diffQuery.error as Error)?.message ?? tr('Failed to load', '加载失败')}
+        </p>
         <button
           className="rounded-md border border-[#2a3247] px-3 py-1.5 text-sm text-slate-300"
           onClick={() => diffQuery.refetch()}
         >
-          重试
+          {tr('Retry', '重试')}
         </button>
       </div>
     );
@@ -458,7 +476,7 @@ export function PrDetailPage() {
           onClick={() => navigate(`/repos/${repoId}/pr/${prNumber}`)}
           className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-[13px] text-slate-400 hover:bg-[#1b2334] hover:text-slate-200"
         >
-          <ArrowLeft className="h-4 w-4" /> 概览
+          <ArrowLeft className="h-4 w-4" /> {tr('PR Overview', '概览')}
         </button>
         <span
           title={`#${prNumber} ${meta.title}`}
@@ -471,7 +489,12 @@ export function PrDetailPage() {
             disabled={Boolean(runningSync)}
             onClick={async () => {
               const controller = new AbortController();
-              setRunningTask('sync', { message: '正在同步最新提交...', current: 0, total: 3, abortController: controller });
+              setRunningTask('sync', {
+                message: tr('Syncing latest commits...', '正在同步最新提交...'),
+                current: 0,
+                total: 3,
+                abortController: controller,
+              });
               await consumeSsePost(
                 `/api/prs/${repoId}/${prNumber}/sync`,
                 { force: true },
@@ -490,15 +513,22 @@ export function PrDetailPage() {
             }}
             className="shrink-0 whitespace-nowrap rounded bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-400 hover:bg-amber-500/25 disabled:opacity-50"
           >
-            {runningSync ? '同步中...' : '有新提交 · 同步'}
+            {runningSync ? tr('Syncing...', '同步中...') : tr('New commits · Sync', '有新提交 · 同步')}
           </button>
         )}
         {meta.worktreeReady && diff.headSha === meta.headSha && meta.localStatus.hasNewCommits && (
           <span
-            title={`本地代码已是最新 ${meta.headSha.slice(0, 8)}，已有 AI 分析基于旧提交 ${meta.localStatus.cachedHeadSha?.slice(0, 8)}；点击右侧 AI 按钮可按最新代码更新`}
+            title={tr(
+              'Local code is up to date ({latest}), while existing AI analysis is based on an older commit ({cached}); click the AI buttons on the right to refresh on the latest code',
+              '本地代码已是最新 {latest}，已有 AI 分析基于旧提交 {cached}；点击右侧 AI 按钮可按最新代码更新',
+              {
+                latest: meta.headSha.slice(0, 8),
+                cached: meta.localStatus.cachedHeadSha?.slice(0, 8) ?? '',
+              },
+            )}
             className="hidden shrink-0 whitespace-nowrap rounded bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-400/90 lg:inline"
           >
-            代码已最新 · 旧分析待更新
+            {tr('Up to date · Analysis outdated', '代码已最新 · 旧分析待更新')}
           </span>
         )}
         {meta.worktreeReady && (
@@ -513,17 +543,22 @@ export function PrDetailPage() {
           className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[#2a3247] px-2.5 py-1 text-[13px] text-slate-300 hover:border-[#3d4a6b]"
         >
           <ListTree className="h-3.5 w-3.5" />
-          {isFiltered ? `${visibleFiles.length}/${orderedFiles.length} 文件` : `${orderedFiles.length} 文件`}
+          {isFiltered
+            ? tr('{visible}/{total} files', '{visible}/{total} 文件', {
+                visible: visibleFiles.length,
+                total: orderedFiles.length,
+              })
+            : tr('{total} files', '{total} 文件', { total: orderedFiles.length })}
         </button>
 
         {/* 视图过滤 */}
         <div className="flex shrink-0 whitespace-nowrap rounded-md border border-[#2a3247] p-0.5 text-xs">
           {(
             [
-              ['all', '全部'],
-              ['explanations', '仅导读'],
-              ['reviews', '仅检视'],
-              ['selected', `已勾选(${selectedComments.length})`],
+              ['all', tr('All', '全部')],
+              ['explanations', tr('Walkthrough', '仅导读')],
+              ['reviews', tr('Review', '仅检视')],
+              ['selected', tr('Selected ({n})', '已勾选({n})', { n: selectedComments.length })],
             ] as Array<[typeof viewFilter, string]>
           ).map(([value, label]) => (
             <button
@@ -540,10 +575,10 @@ export function PrDetailPage() {
           onChange={(e) => setSeverityFilter(e.target.value as CommentSeverity | 'all')}
           className="shrink-0 rounded-md border border-[#2a3247] bg-[#0f1420] px-2 py-1 text-xs text-slate-300"
         >
-          <option value="all">全部级别</option>
-          {Object.entries(SEVERITY_META).map(([key, meta2]) => (
+          <option value="all">{tr('All Severities', '全部级别')}</option>
+          {Object.keys(SEVERITY_META).map((key) => (
             <option key={key} value={key}>
-              {meta2.label}
+              {severityLabel(key as CommentSeverity, lang)}
             </option>
           ))}
         </select>
@@ -565,8 +600,8 @@ export function PrDetailPage() {
         <div className="flex shrink-0 items-center gap-2">
           <AiTaskButton
             icon={<BookOpen className="h-3.5 w-3.5" />}
-            label="AI 代码导读"
-            runningLabel="导读中"
+            label={tr('AI Code Walkthrough', 'AI 代码导读')}
+            runningLabel={tr('Walkthrough', '导读中')}
             running={runningExplain}
             onStart={() => void runExplain({})}
             onForce={() => void runExplain({ force: true })}
@@ -574,8 +609,8 @@ export function PrDetailPage() {
           />
           <AiTaskButton
             icon={<SearchCode className="h-3.5 w-3.5" />}
-            label="AI 代码检视"
-            runningLabel="检视中"
+            label={tr('AI Code Review', 'AI 代码检视')}
+            runningLabel={tr('Reviewing', '检视中')}
             running={runningReview}
             onStart={() => void runReview({})}
             onForce={() => void runReview({ clearPreviousAi: true })}
@@ -589,21 +624,21 @@ export function PrDetailPage() {
         <div className="shrink-0 space-y-1 border-b border-[#1e2536] bg-[#121928] px-4 py-2 text-xs">
           {runningSync && (
             <RunningTaskBanner
-              label="同步仓库"
+              label={tr('Sync Repo', '同步仓库')}
               running={runningSync}
               onCancel={() => cancelTask(runningSync)}
             />
           )}
           {runningExplain && (
             <RunningTaskBanner
-              label="AI 代码导读"
+              label={tr('AI Code Walkthrough', 'AI 代码导读')}
               running={runningExplain}
               onCancel={() => cancelTask(runningExplain)}
             />
           )}
           {runningReview && (
             <RunningTaskBanner
-              label="AI 代码检视"
+              label={tr('AI Code Review', 'AI 代码检视')}
               running={runningReview}
               onCancel={() => cancelTask(runningReview)}
             />
@@ -615,7 +650,10 @@ export function PrDetailPage() {
       {visibleOutcomes.length > 0 && (
         <div className="shrink-0 space-y-1 border-b border-[#1e2536] bg-[#101624] px-4 py-1.5 text-xs">
           {visibleOutcomes.map((o) => {
-            const label = o.kind === 'review' ? 'AI 代码检视' : 'AI 代码导读';
+            const label =
+              o.kind === 'review'
+                ? tr('AI Code Review', 'AI 代码检视')
+                : tr('AI Code Walkthrough', 'AI 代码导读');
             const sec = Math.round(o.durationMs / 1000);
             const dur = sec >= 60 ? `${Math.floor(sec / 60)}m${sec % 60}s` : `${sec}s`;
             const badgeCls =
@@ -624,13 +662,20 @@ export function PrDetailPage() {
                 : o.status === 'error'
                   ? 'bg-red-500/15 text-red-400'
                   : 'bg-slate-500/20 text-slate-400';
-            const statusText = o.status === 'done' ? '已完成' : o.status === 'error' ? '执行失败' : '已取消';
+            const statusText =
+              o.status === 'done'
+                ? tr('Completed', '已完成')
+                : o.status === 'error'
+                  ? tr('Failed', '执行失败')
+                  : tr('Cancelled', '已取消');
             return (
               <div key={o.taskId} className="flex items-center gap-2">
                 <span className={cn('shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium', badgeCls)}>
                   {label} · {statusText}
                 </span>
-                <span className="mono shrink-0 text-[11px] text-slate-500">耗时 {dur}</span>
+                <span className="mono shrink-0 text-[11px] text-slate-500">
+                  {tr('Elapsed {dur}', '耗时 {dur}', { dur })}
+                </span>
                 <span
                   className={cn(
                     'min-w-0 truncate',
@@ -640,7 +685,7 @@ export function PrDetailPage() {
                   {o.message}
                 </span>
                 <button
-                  title="关闭提示"
+                  title={tr('Dismiss notice', '关闭提示')}
                   onClick={async () => {
                     await apiDelete(`/api/prs/${repoId}/${prNumber}/task-outcomes/${o.kind}`).catch(() => {});
                     void outcomesQuery.refetch();
@@ -695,13 +740,13 @@ export function PrDetailPage() {
         {visibleFiles.length === 0 && isFiltered && (
           <div className="flex flex-col items-center justify-center gap-3 py-20 text-center">
             <p className="text-sm text-slate-400">
-              当前筛选条件下没有匹配的文件
+              {tr('No files match the current filters', '当前筛选条件下没有匹配的文件')}
               {viewFilter === 'explanations'
-                ? '（尚无已生成导读的文件）'
+                ? tr(' (no files have a generated walkthrough yet)', '（尚无已生成导读的文件）')
                 : viewFilter === 'reviews'
-                  ? '（尚无符合级别的检视意见）'
+                  ? tr(' (no review comments match the selected severity)', '（尚无符合级别的检视意见）')
                   : viewFilter === 'selected'
-                    ? '（尚无已勾选待发布的意见）'
+                    ? tr(' (no comments selected for publishing yet)', '（尚无已勾选待发布的意见）')
                     : ''}
             </p>
             <button
@@ -711,7 +756,9 @@ export function PrDetailPage() {
               }}
               className="rounded-md border border-[#2a3247] bg-[#141926] px-3 py-1.5 text-xs text-slate-200 hover:border-[#3b62d9]"
             >
-              重置筛选，显示全部 {orderedFiles.length} 个文件
+              {tr('Reset filters and show all {n} files', '重置筛选，显示全部 {n} 个文件', {
+                n: orderedFiles.length,
+              })}
             </button>
           </div>
         )}
@@ -755,7 +802,17 @@ export function PrDetailPage() {
               className="flex items-center gap-1 text-xs text-slate-500 hover:text-slate-300"
             >
               {ignoredExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-              已忽略 {ignoredFiles.length} 个生成/锁文件，点击展开
+              {ignoredExpanded
+                ? tr(
+                    'Ignored {n} generated/lock files (click to collapse)',
+                    '已忽略 {n} 个生成/锁文件，点击收起',
+                    { n: ignoredFiles.length },
+                  )
+                : tr(
+                    'Ignored {n} generated/lock files (click to expand)',
+                    '已忽略 {n} 个生成/锁文件，点击展开',
+                    { n: ignoredFiles.length },
+                  )}
             </button>
             {ignoredExpanded && (
               <div className="mt-2 space-y-1">
@@ -795,7 +852,7 @@ export function PrDetailPage() {
                     commentForm.severity === key ? sm.className : 'bg-slate-500/10 text-slate-500',
                   )}
                 >
-                  {sm.label}
+                  {severityLabel(key, lang)}
                 </button>
               ),
             )}
@@ -803,14 +860,14 @@ export function PrDetailPage() {
           <input
             value={commentForm.title}
             onChange={(e) => setCommentForm({ ...commentForm, title: e.target.value })}
-            placeholder="一句话结论（必填）"
+            placeholder={tr('One-line summary (required)', '一句话结论（必填）')}
             className="mb-2 w-full rounded-md border border-[#2a3247] bg-[#0f1420] px-3 py-2 text-[13px] text-slate-200 outline-none focus:border-[#4a6dd6]"
           />
           <textarea
             value={commentForm.body}
             onChange={(e) => setCommentForm({ ...commentForm, body: e.target.value })}
             rows={3}
-            placeholder="详细描述（支持 Markdown）"
+            placeholder={tr('Detailed description (Markdown supported)', '详细描述（支持 Markdown）')}
             className="mono w-full resize-none rounded-md border border-[#2a3247] bg-[#0f1420] px-3 py-2 text-[12.5px] text-slate-200 outline-none focus:border-[#4a6dd6]"
           />
           <div className="mt-2 flex justify-end gap-2">
@@ -818,14 +875,14 @@ export function PrDetailPage() {
               onClick={() => setDraftLineSelection(null)}
               className="rounded-md px-3 py-1.5 text-[13px] text-slate-400 hover:text-slate-200"
             >
-              取消
+              {tr('Cancel', '取消')}
             </button>
             <button
               onClick={() => void submitManualComment()}
               disabled={!commentForm.title.trim()}
               className="rounded-md bg-[#3b62d9] px-3 py-1.5 text-[13px] text-white hover:bg-[#4a72e8] disabled:opacity-50"
             >
-              新建检视意见
+              {tr('Add Review Comment', '新建检视意见')}
             </button>
           </div>
         </div>
@@ -838,13 +895,13 @@ export function PrDetailPage() {
           className="flex items-center gap-1.5 rounded-full border border-[#2a3247] bg-[#141926] px-4 py-2.5 text-[13px] text-slate-200 shadow-xl hover:border-[#3d4a6b]"
         >
           <FileText className="h-4 w-4 text-[#8db2ff]" />
-          总结所有意见 ({selectedComments.length})
+          {tr('Summarize Comments ({n})', '总结所有意见 ({n})', { n: selectedComments.length })}
         </button>
         <button
           onClick={() => setPublishModalOpen(true)}
           className="flex items-center gap-1.5 rounded-full bg-[#3b62d9] px-5 py-2.5 text-[13px] font-medium text-white shadow-xl hover:bg-[#4a72e8]"
         >
-          发布检视意见
+          {tr('Publish Review', '发布检视意见')}
         </button>
       </div>
 
@@ -921,6 +978,7 @@ function RunningTaskBanner({
   running: RunningTask;
   onCancel: () => void;
 }) {
+  const { tr } = useI18n();
   const [traceOpen, setTraceOpen] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(() =>
     running.startedAt ? Math.max(0, Math.floor((Date.now() - running.startedAt) / 1000)) : 0,
@@ -958,13 +1016,14 @@ function RunningTaskBanner({
           className="ml-auto flex shrink-0 items-center gap-1 rounded border border-[#263552] bg-[#162036] px-2 py-0.5 text-[11px] text-slate-300 hover:border-[#3b62d9] hover:text-white"
         >
           {traceOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-          过程{traceCount > 0 ? ` (${traceCount})` : ''}
+          {tr('Trace', '过程')}
+          {traceCount > 0 ? ` (${traceCount})` : ''}
         </button>
         <button
           onClick={onCancel}
           className="flex shrink-0 items-center gap-1 rounded px-2 py-0.5 text-[11px] text-red-400 hover:bg-red-500/15 hover:text-red-300"
         >
-          <X className="h-3 w-3" /> 取消
+          <X className="h-3 w-3" /> {tr('Cancel', '取消')}
         </button>
       </div>
       {traceOpen && <TaskTraceDrawer running={running} />}
@@ -989,12 +1048,13 @@ function AiTaskButton({
   onForce: () => void;
   onCancel: () => void;
 }) {
+  const { tr } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
   if (running) {
     return (
       <button
         onClick={onCancel}
-        title="点击取消任务"
+        title={tr('Click to cancel task', '点击取消任务')}
         className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[#3b62d9]/60 bg-[#1a2338] px-3 py-1.5 text-[13px] text-[#93c5fd] hover:border-red-500/60 hover:text-red-300"
       >
         <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1015,14 +1075,14 @@ function AiTaskButton({
         {icon} {label}
       </button>
       <button
-        title="强制全量重跑"
+        title={tr('Run options', '更多执行选项')}
         onClick={() => setMenuOpen(!menuOpen)}
         className="rounded-r-md border border-l-0 border-[#2a3247] bg-[#141926] px-1 text-slate-500 hover:text-slate-300"
       >
         <ChevronDown className="h-3.5 w-3.5" />
       </button>
       {menuOpen && (
-        <div className="absolute right-0 top-full z-20 mt-1 w-44 rounded-md border border-[#2a3247] bg-[#141926] py-1 shadow-xl">
+        <div className="absolute right-0 top-full z-20 mt-1 w-48 rounded-md border border-[#2a3247] bg-[#141926] py-1 shadow-xl">
           <button
             onClick={() => {
               setMenuOpen(false);
@@ -1030,7 +1090,7 @@ function AiTaskButton({
             }}
             className="flex w-full items-center gap-1.5 px-3 py-1.5 text-xs text-slate-300 hover:bg-[#1b2334]"
           >
-            <Sparkles className="h-3 w-3" /> 仅未完成文件
+            <Sparkles className="h-3 w-3" /> {tr('Unfinished files only', '仅未完成文件')}
           </button>
           <button
             onClick={() => {
@@ -1039,7 +1099,7 @@ function AiTaskButton({
             }}
             className="flex w-full items-center gap-1.5 px-3 py-1.5 text-xs text-slate-300 hover:bg-[#1b2334]"
           >
-            <RotateCcw className="h-3 w-3" /> 强制全量重新执行
+            <RotateCcw className="h-3 w-3" /> {tr('Force rerun all files', '强制全量重新执行')}
           </button>
         </div>
       )}
@@ -1071,6 +1131,7 @@ function FileDrawer({
   initialFile: string | null;
 }) {
   void initialFile;
+  const { tr } = useI18n();
   const width = useWorkbenchStore((s) => s.fileDrawerWidth);
   const setWidth = useWorkbenchStore((s) => s.setFileDrawerWidth);
   const [resizing, setResizing] = useState(false);
@@ -1114,7 +1175,7 @@ function FileDrawer({
             }}
             className={cn('rounded px-2 py-0.5', readingOrderMode ? 'bg-[#263145] text-white' : 'text-slate-400')}
           >
-            建议阅读顺序
+            {tr('Reading Order', '建议阅读顺序')}
           </button>
           <button
             onClick={() => {
@@ -1122,7 +1183,7 @@ function FileDrawer({
             }}
             className={cn('rounded px-2 py-0.5', !readingOrderMode ? 'bg-[#263145] text-white' : 'text-slate-400')}
           >
-            文件树
+            {tr('File Tree', '文件树')}
           </button>
         </div>
         <button onClick={onClose} className="text-slate-500 hover:text-slate-200">
@@ -1152,12 +1213,12 @@ function FileDrawer({
                 <span
                   title={
                     exp?.status === 'completed'
-                      ? '导读：已完成'
+                      ? tr('Walkthrough: Completed', '导读：已完成')
                       : exp?.status === 'running'
-                        ? '导读：进行中'
+                        ? tr('Walkthrough: Running', '导读：进行中')
                         : exp?.status === 'failed'
-                          ? '导读：失败'
-                          : '导读：未生成'
+                          ? tr('Walkthrough: Failed', '导读：失败')
+                          : tr('Walkthrough: Not generated', '导读：未生成')
                   }
                   className={cn(
                     'h-1.5 w-1.5 rounded-full',
@@ -1173,21 +1234,28 @@ function FileDrawer({
                 {/* 检视状态标记 */}
                 {fileComments.length > 0 ? (
                   <span
-                    title={`已检视：${fileComments.length} 条意见`}
+                    title={tr('Reviewed: {n} comments', '已检视：{n} 条意见', {
+                      n: fileComments.length,
+                    })}
                     className="rounded bg-[#3b62d9]/20 px-1 text-[10px] text-[#8db2ff]"
                   >
                     {fileComments.length}
                   </span>
                 ) : rev?.status === 'completed' ? (
-                  <span title="AI 已检视：无问题" className="text-emerald-400">
+                  <span title={tr('AI Reviewed: No issues found', 'AI 已检视：无问题')} className="text-emerald-400">
                     <CheckCircle2 className="h-3 w-3" />
                   </span>
                 ) : rev?.status === 'running' ? (
-                  <span title="AI 检视中...">
+                  <span title={tr('AI Reviewing...', 'AI 检视中...')}>
                     <Loader2 className="h-3 w-3 animate-spin text-[#8db2ff]" />
                   </span>
                 ) : rev?.status === 'failed' ? (
-                  <span title={`检视失败：${rev.errorMessage ?? ''}`} className="h-1.5 w-1.5 rounded-full bg-red-500" />
+                  <span
+                    title={tr('Review failed: {msg}', '检视失败：{msg}', {
+                      msg: rev.errorMessage ?? '',
+                    })}
+                    className="h-1.5 w-1.5 rounded-full bg-red-500"
+                  />
                 ) : null}
               </span>
             </button>
@@ -1198,7 +1266,7 @@ function FileDrawer({
       <div
         role="separator"
         aria-orientation="vertical"
-        title="拖动调整文件列表宽度（双击恢复默认）"
+        title={tr('Drag to resize file list width (double-click to reset)', '拖动调整文件列表宽度（双击恢复默认）')}
         onMouseDown={startResize}
         onDoubleClick={() => setWidth(340)}
         className={cn(
@@ -1245,6 +1313,7 @@ function FileSection({
   onRerunExplain: () => void;
   onReviewFile: () => void;
 }) {
+  const { lang, tr } = useI18n();
   const activeAnchor = useWorkbenchStore((s) => s.activeAnchor);
   const setActiveAnchor = useWorkbenchStore((s) => s.setActiveAnchor);
   const statusMeta = FILE_STATUS_META[file.status];
@@ -1275,7 +1344,7 @@ function FileSection({
       );
       setFullLines(res.isBinary ? [] : res.lines);
     } catch (err) {
-      setFullLinesError((err as Error).message || '加载文件全文失败');
+      setFullLinesError((err as Error).message || tr('Failed to load full file content', '加载文件全文失败'));
       setExpandAll(false);
     } finally {
       setLoadingFullLines(false);
@@ -1349,36 +1418,55 @@ function FileSection({
         <span className="mono min-w-0 flex-1 truncate text-[13px] text-slate-200">{file.path}</span>
         {file.isNonBusiness && (
           <span className="rounded bg-slate-500/15 px-1.5 py-0.5 text-[11px] text-slate-400">
-            非业务 · 文件级导读
+            {tr('Non-business · File-level walkthrough', '非业务 · 文件级导读')}
           </span>
         )}
         {fileReview?.status === 'running' && (
           <span className="flex shrink-0 items-center gap-1 rounded bg-[#3b62d9]/15 px-1.5 py-0.5 text-[11px] text-[#93c5fd]">
-            <Loader2 className="h-3 w-3 animate-spin" /> 检视中
+            <Loader2 className="h-3 w-3 animate-spin" /> {tr('Reviewing', '检视中')}
           </span>
         )}
         {fileReview?.status === 'completed' && comments.length === 0 && (
           <span
-            title={`AI 已于 ${new Date(fileReview.updatedAt).toLocaleString()} 检视${fileReview.model ? `（${fileReview.model}）` : ''}，未发现确凿问题`}
+            title={tr(
+              'AI reviewed at {time}{model}, no confirmed issues found',
+              'AI 已于 {time} 检视{model}，未发现确凿问题',
+              {
+                time: formatDateTime(fileReview.updatedAt, lang),
+                model: fileReview.model
+                  ? lang === 'zh'
+                    ? `（${fileReview.model}）`
+                    : ` (${fileReview.model})`
+                  : '',
+              },
+            )}
             className="flex shrink-0 items-center gap-1 rounded bg-emerald-500/12 px-1.5 py-0.5 text-[11px] text-emerald-400"
           >
-            <CheckCircle2 className="h-3 w-3" /> 已检视 · 无问题
+            <CheckCircle2 className="h-3 w-3" /> {tr('Reviewed · No issues found', '已检视 · 无问题')}
           </span>
         )}
         {fileReview?.status === 'completed' && comments.length > 0 && (
           <span
-            title={`AI 已于 ${new Date(fileReview.updatedAt).toLocaleString()} 检视${fileReview.model ? `（${fileReview.model}）` : ''}`}
+            title={tr('AI reviewed at {time}{model}', 'AI 已于 {time} 检视{model}', {
+              time: formatDateTime(fileReview.updatedAt, lang),
+              model: fileReview.model
+                ? lang === 'zh'
+                  ? `（${fileReview.model}）`
+                  : ` (${fileReview.model})`
+                : '',
+            })}
             className="flex shrink-0 items-center gap-1 rounded bg-[#3b62d9]/15 px-1.5 py-0.5 text-[11px] text-[#8db2ff]"
           >
-            <CheckCircle2 className="h-3 w-3" /> 已检视 · {comments.length} 条
+            <CheckCircle2 className="h-3 w-3" />{' '}
+            {tr('Reviewed · {n} comments', '已检视 · {n} 条', { n: comments.length })}
           </span>
         )}
         {fileReview?.status === 'failed' && (
           <span
-            title={fileReview.errorMessage ?? '检视失败'}
+            title={fileReview.errorMessage ?? tr('Review failed', '检视失败')}
             className="shrink-0 rounded bg-red-500/15 px-1.5 py-0.5 text-[11px] text-red-400"
           >
-            检视失败
+            {tr('Review Failed', '检视失败')}
           </span>
         )}
         <span className="text-xs text-emerald-500">+{file.additions}</span>
@@ -1387,15 +1475,19 @@ function FileSection({
           <>
             {!expandAll && hasPartialExpansion && (
               <button
-                title="收起全部已展开的上下文行"
+                title={tr('Collapse all expanded context lines', '收起全部已展开的上下文行')}
                 onClick={handleCollapseContext}
                 className="flex shrink-0 items-center gap-1 rounded border border-[#25314a] bg-[#141c2d] px-1.5 py-0.5 text-[11px] text-slate-300 hover:border-[#3b62d9] hover:text-white"
               >
-                <Minimize2 className="h-3 w-3" /> 收起上下文
+                <Minimize2 className="h-3 w-3" /> {tr('Collapse Context', '收起上下文')}
               </button>
             )}
             <button
-              title={expandAll ? '收起未改动上下文，仅保留 Diff 片段' : '展开该文件全部源码上下文'}
+              title={
+                expandAll
+                  ? tr('Collapse unchanged context and show diff hunks only', '收起未改动上下文，仅保留 Diff 片段')
+                  : tr('Expand full source context for this file', '展开该文件全部源码上下文')
+              }
               onClick={handleToggleExpandAll}
               disabled={loadingFullLines}
               className={cn(
@@ -1412,19 +1504,19 @@ function FileSection({
               ) : (
                 <ChevronsUpDown className="h-3 w-3" />
               )}
-              {expandAll ? '收起上下文' : '展开全文'}
+              {expandAll ? tr('Collapse Context', '收起上下文') : tr('Expand All', '展开全文')}
             </button>
           </>
         )}
         <button
-          title="单文件重新导读"
+          title={tr('Rerun walkthrough for this file', '单文件重新导读')}
           onClick={onRerunExplain}
           className="rounded p-1 text-slate-500 hover:bg-[#1b2334] hover:text-[#8db2ff]"
         >
           <BookOpen className="h-3.5 w-3.5" />
         </button>
         <button
-          title="单文件检视"
+          title={tr('Review this file', '单文件检视')}
           onClick={onReviewFile}
           className="rounded p-1 text-slate-500 hover:bg-[#1b2334] hover:text-[#8db2ff]"
         >

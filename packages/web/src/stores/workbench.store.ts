@@ -7,6 +7,7 @@ import type {
   FileReview,
   SseEvent,
   TaskTraceEntry,
+  UiLang,
 } from '@deepviewer/shared';
 
 export interface ActiveContextDiscussion {
@@ -50,6 +51,7 @@ export interface DraftLineSelection {
 }
 
 interface WorkbenchState {
+  uiLang: UiLang;
   diffLayout: 'unified' | 'split';
   viewFilter: 'all' | 'explanations' | 'reviews' | 'selected';
   severityFilter: CommentSeverity | 'all';
@@ -64,6 +66,7 @@ interface WorkbenchState {
   activeContextDiscussion: ActiveContextDiscussion | null;
   runningTasks: Partial<Record<'sync' | 'explain' | 'review' | 'summary' | 'reviewSummary', RunningTask>>;
 
+  setUiLang: (lang: UiLang) => void;
   setDiffLayout: (layout: 'unified' | 'split') => void;
   setViewFilter: (filter: 'all' | 'explanations' | 'reviews' | 'selected') => void;
   setSeverityFilter: (severity: CommentSeverity | 'all') => void;
@@ -83,8 +86,33 @@ interface WorkbenchState {
   ) => void;
 }
 
+const UI_LANG_KEY = 'deepviewer:uiLang';
 const FILE_DRAWER_WIDTH_KEY = 'deepviewer:fileDrawerWidth';
 const SIDEBAR_WIDTH_KEY = 'deepviewer:sidebarWidth';
+
+function syncDocumentLang(lang: UiLang): void {
+  try {
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function loadStoredUiLang(): UiLang {
+  try {
+    const raw = localStorage.getItem(UI_LANG_KEY);
+    if (raw === 'zh' || raw === 'en') {
+      syncDocumentLang(raw);
+      return raw;
+    }
+  } catch {
+    // ignore
+  }
+  syncDocumentLang('en');
+  return 'en';
+}
 function loadStoredWidth(key: string, fallback: number, min: number, max: number): number {
   try {
     const raw = Number(localStorage.getItem(key));
@@ -96,6 +124,7 @@ function loadStoredWidth(key: string, fallback: number, min: number, max: number
 }
 
 export const useWorkbenchStore = create<WorkbenchState>((set) => ({
+  uiLang: loadStoredUiLang(),
   diffLayout: 'unified',
   viewFilter: 'all',
   severityFilter: 'all',
@@ -110,6 +139,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set) => ({
   activeContextDiscussion: null,
   runningTasks: {},
 
+  setUiLang: (uiLang) => {
+    try {
+      localStorage.setItem(UI_LANG_KEY, uiLang);
+    } catch {
+      // ignore
+    }
+    syncDocumentLang(uiLang);
+    set({ uiLang });
+  },
   setDiffLayout: (diffLayout) => set({ diffLayout }),
   setViewFilter: (viewFilter) => set({ viewFilter }),
   setSeverityFilter: (severityFilter) => set({ severityFilter }),
@@ -180,9 +218,10 @@ export function applyTaskEvent(
   abortController: AbortController,
 ): void {
   if (event.type === 'task_started') {
+    const lang = useWorkbenchStore.getState().uiLang;
     store.setRunningTask(kind, {
       taskId: event.taskId,
-      message: '任务已启动...',
+      message: lang === 'zh' ? '任务已启动...' : 'Task started...',
       current: 0,
       total: 0,
       traces: [],

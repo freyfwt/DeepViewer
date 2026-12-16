@@ -1,5 +1,6 @@
 import type { z } from 'zod';
 import type {
+  AiLanguagesConfig,
   CommentThreadMsg,
   ContextDiscussionTargetType,
   ContextThreadMsg,
@@ -10,6 +11,7 @@ import type {
   RemotePrComment,
   ReviewComment,
   SummaryLang,
+  UiLang,
 } from '@deepviewer/shared';
 import type { AgentProviderConfig } from '@deepviewer/shared';
 
@@ -26,6 +28,8 @@ export interface PrContext {
   mergeBaseSha: string;
   headSha: string;
   diffFiles: DiffFile[];
+  uiLang?: UiLang;
+  aiLanguages?: AiLanguagesConfig;
 }
 
 export type AgentTaskInput =
@@ -172,7 +176,9 @@ export interface StructuredLoopOptions<T> {
   jsonMode?: boolean;
   /** 进度事件展示前缀（如文件路径或批次号） */
   taskLabel?: string;
-  /** 关联的目标文件路径（用于并发批次事件路由到对应文件卡片） */
+  /** Associated target file paths (routes concurrent batch events to file cards) */
   filePaths?: string[];
+  /** Active UI/output language (defaults to 'en') */
+  uiLang?: UiLang;
   onEvent?: (event: AgentInternalEvent) => void | Promise<void>;
 }

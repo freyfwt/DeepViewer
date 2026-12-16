@@ -128,7 +128,7 @@ export function getPrById(id: string): PullRequestRow | null {
 
 export function requirePrByNumber(repoId: string, prNumber: number): PullRequestRow {
   const row = getPrByNumber(repoId, prNumber);
-  if (!row) throw notFoundError(`本地尚未记录 PR #${prNumber}，请先同步`);
+  if (!row) throw notFoundError(`PR #${prNumber} is not synced locally yet; please sync first`);
   return row;
 }
 
@@ -370,8 +370,8 @@ export function listSummaries(prId: string): Partial<Record<SummaryLang, PrSumma
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const out: Partial<Record<SummaryLang, PrSummary>> = {};
   for (const row of rows) {
-    const lang = row.lang as SummaryLang;
-    out[lang] = rowToSummary(row);
+    if (row.lang !== 'en' && row.lang !== 'zh') continue;
+    out[row.lang] = rowToSummary(row);
   }
   return out;
 }

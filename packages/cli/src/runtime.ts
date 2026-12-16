@@ -15,7 +15,7 @@ function escapeXml(value: string): string {
     .replace(/'/g, '&apos;');
 }
 
-/** 清理 macOS launchd 中残留的服务注册 */
+/** Remove any leftover macOS launchd service registration */
 export function bootoutMacDaemon(): void {
   if (process.platform !== 'darwin' || typeof process.getuid !== 'function') return;
   try {
@@ -24,13 +24,13 @@ export function bootoutMacDaemon(): void {
       timeout: 3000,
     });
   } catch {
-    // 未注册或已退出，忽略
+    // Not registered or already exited; ignore
   }
 }
 
 /**
- * macOS 专用：通过 launchctl bootstrap 在独立服务域启动后台 Node 服务。
- * 避免 .app 启动脚本退出时被 macOS LaunchServices 自动发 SIGTERM 回收子进程。
+ * macOS-only: start the background Node server in a separate service domain via launchctl bootstrap.
+ * Prevents macOS LaunchServices from sending SIGTERM to child processes when the .app launcher exits.
  */
 export function startMacLaunchdDaemon(
   nodePath: string,
@@ -128,7 +128,7 @@ export function readRuntimeInfo(): RuntimeInfo | null {
       };
     }
   } catch {
-    // 忽略损坏文件
+    // Ignore corrupted file
   }
   return null;
 }
@@ -167,7 +167,7 @@ export async function probeServerHealth(url: string, timeoutMs = 1200): Promise<
   }
 }
 
-/** 查找正在运行的单例服务；若锁文件已陈旧则自动清理 */
+/** Find a running singleton server; automatically clean up stale lockfiles */
 export async function findRunningServer(): Promise<RuntimeInfo | null> {
   const info = readRuntimeInfo();
   if (!info) return null;
@@ -192,14 +192,14 @@ export async function waitForServer(timeoutMs = 10_000): Promise<RuntimeInfo | n
 export async function stopRunningServer(): Promise<{ stopped: boolean; message: string }> {
   const info = readRuntimeInfo();
   if (!info) {
-    return { stopped: false, message: 'DeepViewer 后台服务当前未运行。' };
+    return { stopped: false, message: 'DeepViewer background service is not currently running.' };
   }
   const alive = await probeServerHealth(info.url);
   if (alive) {
     try {
       await fetch(`${info.url}/api/shutdown`, { method: 'POST' });
     } catch {
-      // 兜底用信号终止
+      // Fall back to terminating via signal
     }
     const deadline = Date.now() + 2500;
     while (Date.now() < deadline) {
@@ -211,9 +211,9 @@ export async function stopRunningServer(): Promise<{ stopped: boolean; message: 
     process.kill(info.pid, 0);
     process.kill(info.pid, 'SIGTERM');
   } catch {
-    // 进程已退出
+    // Process has already exited
   }
   bootoutMacDaemon();
   clearRuntimeInfo(info.pid);
-  return { stopped: true, message: `已停止 DeepViewer 后台服务（PID ${info.pid}）。` };
+  return { stopped: true, message: `Stopped DeepViewer background service (PID ${info.pid}).` };
 }

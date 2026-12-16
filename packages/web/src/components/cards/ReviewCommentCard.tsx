@@ -3,6 +3,7 @@ import { Checkbox } from './Checkbox.js';
 import type { ReviewComment } from '@deepviewer/shared';
 import { Markdown, SEVERITY_META, cn } from '../ui/base.js';
 import { apiPatch } from '../../lib/api.js';
+import { severityLabel, useI18n } from '../../i18n/index.js';
 import { MessageSquare, Pencil, Trash2, Info, FileWarning } from 'lucide-react';
 
 export interface ReviewCommentCardProps {
@@ -22,6 +23,7 @@ export function ReviewCommentCard({
   onDelete,
   onDiscuss,
 }: ReviewCommentCardProps) {
+  const { lang, tr } = useI18n();
   const [editing, setEditing] = useState(false);
   const [editTitle, setEditTitle] = useState(comment.title);
   const [editBody, setEditBody] = useState(comment.body);
@@ -67,10 +69,10 @@ export function ReviewCommentCard({
             disabled={checkboxDisabled}
             title={
               comment.isOutdated
-                ? '已过期意见不可发布'
+                ? tr('Outdated comments cannot be published', '已过期意见不可发布')
                 : comment.publishedReviewId
-                  ? '已发布意见'
-                  : '勾选纳入本次发布（默认不勾选）'
+                  ? tr('Already published', '已发布意见')
+                  : tr('Select to include in publish (unchecked by default)', '勾选纳入本次发布（默认不勾选）')
             }
             onChange={async (checked) => {
               const updated = await apiPatch<ReviewComment>(`/api/comments/${comment.id}`, {
@@ -81,12 +83,12 @@ export function ReviewCommentCard({
           />
         </label>
         <span className={cn('rounded px-1.5 py-0.5 text-[11px] font-medium', severity?.className)}>
-          {severity?.label}
+          {severityLabel(comment.severity, lang)}
         </span>
         <span className="mono rounded bg-[#1f2b45] px-1.5 py-0.5 text-[11px] text-[#8db2ff]">
           {comment.anchorType === 'file' ? (
             <span className="flex items-center gap-1">
-              <FileWarning className="h-3 w-3" /> 文件级
+              <FileWarning className="h-3 w-3" /> {tr('File-level', '文件级')}
             </span>
           ) : (
             `${comment.side}:${comment.startLine}-${comment.endLine}`
@@ -101,13 +103,17 @@ export function ReviewCommentCard({
           </span>
         )}
         <span className="rounded bg-slate-500/15 px-1.5 py-0.5 text-[11px] text-slate-400">
-          {comment.source === 'ai' ? 'AI' : '手动'}
+          {comment.source === 'ai' ? 'AI' : tr('Manual', '手动')}
         </span>
         {comment.isOutdated && (
-          <span className="rounded bg-red-500/20 px-1.5 py-0.5 text-[11px] text-red-400">已过期</span>
+          <span className="rounded bg-red-500/20 px-1.5 py-0.5 text-[11px] text-red-400">
+            {tr('Outdated', '已过期')}
+          </span>
         )}
         {comment.publishedReviewId && (
-          <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] text-emerald-400">已发布</span>
+          <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] text-emerald-400">
+            {tr('Published', '已发布')}
+          </span>
         )}
       </div>
 
@@ -132,13 +138,13 @@ export function ReviewCommentCard({
                 disabled={saving || !editTitle.trim()}
                 className="rounded-md bg-[#3b62d9] px-3 py-1 text-xs text-white hover:bg-[#4a72e8] disabled:opacity-50"
               >
-                保存
+                {tr('Save', '保存')}
               </button>
               <button
                 onClick={() => setEditing(false)}
                 className="rounded-md px-3 py-1 text-xs text-slate-400 hover:text-slate-200"
               >
-                取消
+                {tr('Cancel', '取消')}
               </button>
             </div>
           </div>
@@ -164,7 +170,8 @@ export function ReviewCommentCard({
           className="flex items-center gap-1 rounded px-2 py-1 text-xs text-[#8db2ff] hover:bg-[#1b2334]"
         >
           <MessageSquare className="h-3.5 w-3.5" />
-          与 AI 讨论{comment.threadCount > 0 ? ` (${comment.threadCount})` : ''}
+          {tr('Discuss with AI', '与 AI 讨论')}
+          {comment.threadCount > 0 ? ` (${comment.threadCount})` : ''}
         </button>
         <button
           onClick={() => {
@@ -174,13 +181,13 @@ export function ReviewCommentCard({
           }}
           className="flex items-center gap-1 rounded px-2 py-1 text-xs text-slate-400 hover:bg-[#1b2334] hover:text-slate-200"
         >
-          <Pencil className="h-3.5 w-3.5" /> 编辑
+          <Pencil className="h-3.5 w-3.5" /> {tr('Edit', '编辑')}
         </button>
         <button
           onClick={() => onDelete(comment.id)}
           className="ml-auto flex items-center gap-1 rounded px-2 py-1 text-xs text-slate-500 hover:bg-[#1b2334] hover:text-red-400"
         >
-          <Trash2 className="h-3.5 w-3.5" /> 删除
+          <Trash2 className="h-3.5 w-3.5" /> {tr('Delete', '删除')}
         </button>
       </div>
     </div>

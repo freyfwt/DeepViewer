@@ -121,7 +121,7 @@ export function updateProvider(
   const existing = getDb().select().from(agentProviders).where(eq(agentProviders.id, id)).get() as
     | ProviderRow
     | undefined;
-  if (!existing) throw notFoundError('Provider 不存在');
+  if (!existing) throw notFoundError('Provider not found');
 
   const apiKeyEnc =
     patch.apiKey !== undefined && patch.apiKey !== '' ? encryptSecret(patch.apiKey) : existing.apiKeyEnc;

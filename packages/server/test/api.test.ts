@@ -321,6 +321,30 @@ describe('SSE plumbing', () => {
   });
 });
 
+describe('PR file-content endpoint', () => {
+  it('returns full file lines for RIGHT and LEFT sides and rejects path traversal', async () => {
+    const prRow = prsRepo.requirePrByNumber(repoId, 5);
+    prsRepo.setWorktreeHead(prRow.id, headSha);
+
+    const rightRes = await apiJson('GET', `/api/prs/${repoId}/5/file-content?path=app.ts&side=RIGHT`);
+    expect(rightRes.status).toBe(200);
+    const rightBody = rightRes.json as { path: string; side: string; isBinary: boolean; totalLines: number; lines: string[] };
+    expect(rightBody.path).toBe('app.ts');
+    expect(rightBody.side).toBe('RIGHT');
+    expect(rightBody.isBinary).toBe(false);
+    expect(rightBody.totalLines).toBeGreaterThan(0);
+    expect(rightBody.lines.length).toBe(rightBody.totalLines);
+
+    const leftRes = await apiJson('GET', `/api/prs/${repoId}/5/file-content?path=app.ts&side=LEFT`);
+    expect(leftRes.status).toBe(200);
+    expect((leftRes.json as { side: string }).side).toBe('LEFT');
+
+    // 路径穿越直接拒绝
+    const badPath = await apiJson('GET', `/api/prs/${repoId}/5/file-content?path=../secret.txt`);
+    expect(badPath.status).toBe(400);
+  });
+});
+
 describe('publish-review flow', () => {
   it('intercepts outdated comments and publishes valid ones', async () => {
     // 手动准备 worktree 状态与本地 diff（绕过真实 sync）

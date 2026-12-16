@@ -24,8 +24,9 @@ import { resolveGithubTokenWithFallback } from '../host/github-auth.js';
 import { runSseTask, taskRegistry } from '../services/task-registry.js';
 import { syncPrWorktree, computeMergeBase } from '../services/pr-sync.service.js';
 import { parseGitDiff } from '../git/diff-parser.js';
+import { runGit, GitExecError } from '../git/exec.js';
 import { requireCacheDir } from '../git/cache-manager.js';
-import { notFoundError, AppError } from '../errors.js';
+import { notFoundError, validationError, AppError } from '../errors.js';
 
 export const prsRoutes = new Hono();
 
@@ -176,5 +177,85 @@ prsRoutes.get('/api/prs/:repoId/:prNumber/diff', async (c) => {
     explanations: listExplanations(prRow.id, activeSha),
     fileReviews: listFileReviewsByPrHead(prRow.id, activeSha),
     comments: listComments(prRow.id, activeSha),
+  });
+});
+
+const MAX_FILE_CONTENT_BYTES = 2 * 1024 * 1024;
+
+function normalizeSafeRepoRelPath(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes('\0') || trimmed.startsWith('/') || trimmed.includes('\\')) {
+    throw validationError('文件路径不合法');
+  }
+  const normalized = path.posix.normalize(trimmed);
+  if (!normalized || normalized === '.' || normalized === '..' || normalized.startsWith('../')) {
+    throw validationError('文件路径不合法');
+  }
+  return normalized;
+}
+
+/** 读取 PR 指定提交（HEAD / merge-base）下的文件全文行数组，供 Diff 局部展开与全文展开 */
+prsRoutes.get('/api/prs/:repoId/:prNumber/file-content', async (c) => {
+  const repo = loadRepo(c.req.param('repoId'));
+  const prNumber = Number(c.req.param('prNumber'));
+  const prRow = requirePrByNumber(repo.id, prNumber);
+  if (!prRow.worktreeHeadSha) {
+    throw new AppError(409, 'CONFLICT', '本地 Worktree 尚未就绪，请先同步 PR');
+  }
+  const filePath = normalizeSafeRepoRelPath(c.req.query('path') ?? '');
+  const sideParam = (c.req.query('side') ?? 'RIGHT').toUpperCase();
+  if (sideParam !== 'LEFT' && sideParam !== 'RIGHT') {
+    throw validationError('side 仅支持 LEFT 或 RIGHT');
+  }
+  const side: 'LEFT' | 'RIGHT' = sideParam;
+
+  const settings = getSettings();
+  const bareDir = path.join(
+    requireCacheDir(settings.cacheDir),
+    'repos',
+    repo.host,
+    repo.owner,
+    `${repo.repo}.git`,
+  );
+  const activeSha = prRow.worktreeHeadSha;
+  const targetSha =
+    side === 'LEFT' ? await computeMergeBase(bareDir, prRow.baseSha, activeSha) : activeSha;
+
+  let content: string;
+  try {
+    const sizeRes = await runGit(['-C', bareDir, 'cat-file', '-s', `${targetSha}:${filePath}`], {
+      timeoutMs: 15_000,
+    });
+    const blobBytes = Number(sizeRes.stdout.trim());
+    if (Number.isFinite(blobBytes) && blobBytes > MAX_FILE_CONTENT_BYTES) {
+      throw new AppError(413, 'FILE_TOO_LARGE', '文件体积超过 2MB，暂不支持全文展开');
+    }
+    const res = await runGit(['-C', bareDir, 'show', `${targetSha}:${filePath}`], {
+      timeoutMs: 30_000,
+    });
+    content = res.stdout;
+  } catch (err) {
+    if (err instanceof AppError) throw err;
+    if (err instanceof GitExecError) {
+      throw notFoundError(`目标提交中不存在文件：${filePath}`);
+    }
+    throw err;
+  }
+
+  if (Buffer.byteLength(content, 'utf8') > MAX_FILE_CONTENT_BYTES) {
+    throw new AppError(413, 'FILE_TOO_LARGE', '文件体积超过 2MB，暂不支持全文展开');
+  }
+  if (content.includes('\0')) {
+    return c.json({ path: filePath, side, sha: targetSha, isBinary: true, totalLines: 0, lines: [] });
+  }
+  const trimmedTrailing = content.endsWith('\n') ? content.slice(0, -1) : content;
+  const lines = trimmedTrailing.length === 0 && content.length === 0 ? [] : trimmedTrailing.split('\n');
+  return c.json({
+    path: filePath,
+    side,
+    sha: targetSha,
+    isBinary: false,
+    totalLines: lines.length,
+    lines,
   });
 });

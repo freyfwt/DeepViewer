@@ -11,6 +11,8 @@ import {
   RotateCcw,
   ChevronDown,
   ChevronRight,
+  ChevronsUpDown,
+  Minimize2,
   X,
   Loader2,
   CheckCircle2,
@@ -714,6 +716,8 @@ export function PrDetailPage() {
           {visibleFiles.map((file) => (
             <FileSection
               key={file.path}
+              repoId={repoId ?? ''}
+              prNumber={prNumber}
               file={file}
               collapsed={collapsedFiles.has(file.path)}
               onToggleCollapse={() =>
@@ -1191,6 +1195,8 @@ function FileDrawer({
 // ---------- 单文件区块（左 Diff + 右卡片堆叠） ----------
 
 function FileSection({
+  repoId,
+  prNumber,
   file,
   collapsed,
   onToggleCollapse,
@@ -1205,6 +1211,8 @@ function FileSection({
   onRerunExplain,
   onReviewFile,
 }: {
+  repoId: string;
+  prNumber: number;
   file: DiffFile;
   collapsed: boolean;
   onToggleCollapse: () => void;
@@ -1222,6 +1230,54 @@ function FileSection({
   const activeAnchor = useWorkbenchStore((s) => s.activeAnchor);
   const setActiveAnchor = useWorkbenchStore((s) => s.setActiveAnchor);
   const statusMeta = FILE_STATUS_META[file.status];
+  const [fullLines, setFullLines] = useState<string[] | null>(null);
+  const [loadingFullLines, setLoadingFullLines] = useState(false);
+  const [fullLinesError, setFullLinesError] = useState<string | null>(null);
+  const [expandAll, setExpandAll] = useState(false);
+  const [hasPartialExpansion, setHasPartialExpansion] = useState(false);
+  const [resetToken, setResetToken] = useState(0);
+
+  useEffect(() => {
+    setFullLines(null);
+    setFullLinesError(null);
+    setExpandAll(false);
+    setHasPartialExpansion(false);
+    setResetToken((n) => n + 1);
+  }, [file.path, file.fileBlobSha]);
+
+  const ensureFullLines = async () => {
+    if (fullLines !== null || loadingFullLines || file.isBinary) return;
+    setLoadingFullLines(true);
+    setFullLinesError(null);
+    try {
+      const side = file.status === 'deleted' ? 'LEFT' : 'RIGHT';
+      const targetPath = file.status === 'deleted' ? (file.oldPath ?? file.path) : file.path;
+      const res = await api<{ lines: string[]; isBinary: boolean }>(
+        `/api/prs/${repoId}/${prNumber}/file-content?path=${encodeURIComponent(targetPath)}&side=${side}`,
+      );
+      setFullLines(res.isBinary ? [] : res.lines);
+    } catch (err) {
+      setFullLinesError((err as Error).message || '加载文件全文失败');
+      setExpandAll(false);
+    } finally {
+      setLoadingFullLines(false);
+    }
+  };
+
+  const handleToggleExpandAll = () => {
+    if (expandAll) {
+      setExpandAll(false);
+      setResetToken((n) => n + 1);
+    } else {
+      setExpandAll(true);
+      void ensureFullLines();
+    }
+  };
+
+  const handleCollapseContext = () => {
+    setExpandAll(false);
+    setResetToken((n) => n + 1);
+  };
 
   const handleCodeLineClick = (side: 'LEFT' | 'RIGHT', lineNo: number) => {
     // 反向锚定：点击左侧代码行，优先匹配对应检视意见，其次匹配分块导读卡片
@@ -1309,6 +1365,39 @@ function FileSection({
         )}
         <span className="text-xs text-emerald-500">+{file.additions}</span>
         <span className="text-xs text-red-500">-{file.deletions}</span>
+        {!file.isBinary && (
+          <>
+            {!expandAll && hasPartialExpansion && (
+              <button
+                title="收起全部已展开的上下文行"
+                onClick={handleCollapseContext}
+                className="flex shrink-0 items-center gap-1 rounded border border-[#25314a] bg-[#141c2d] px-1.5 py-0.5 text-[11px] text-slate-300 hover:border-[#3b62d9] hover:text-white"
+              >
+                <Minimize2 className="h-3 w-3" /> 收起上下文
+              </button>
+            )}
+            <button
+              title={expandAll ? '收起未改动上下文，仅保留 Diff 片段' : '展开该文件全部源码上下文'}
+              onClick={handleToggleExpandAll}
+              disabled={loadingFullLines}
+              className={cn(
+                'flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] transition-colors',
+                expandAll
+                  ? 'border-[#3b62d9]/60 bg-[#1a2640] text-[#93c5fd] hover:text-white'
+                  : 'border-[#25314a] bg-[#121826] text-slate-400 hover:border-[#3b62d9] hover:text-slate-200',
+              )}
+            >
+              {loadingFullLines ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : expandAll ? (
+                <Minimize2 className="h-3 w-3" />
+              ) : (
+                <ChevronsUpDown className="h-3 w-3" />
+              )}
+              {expandAll ? '收起上下文' : '展开全文'}
+            </button>
+          </>
+        )}
         <button
           title="单文件重新导读"
           onClick={onRerunExplain}
@@ -1335,6 +1424,13 @@ function FileSection({
             remoteComments={remoteComments}
             onLineSelect={onLineSelect}
             onCodeLineClick={handleCodeLineClick}
+            fullLines={fullLines}
+            loadingFullLines={loadingFullLines}
+            fullLinesError={fullLinesError}
+            expandAll={expandAll}
+            resetToken={resetToken}
+            onRequestFullLines={() => void ensureFullLines()}
+            onHasPartialExpansionChange={setHasPartialExpansion}
           />
           {/* 右：导读与检视堆叠 */}
           <FileCardsColumn

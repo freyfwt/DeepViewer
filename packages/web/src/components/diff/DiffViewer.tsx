@@ -1,5 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import type { DiffFile, DiffHunk, DiffLine, DiffSide } from '@deepviewer/shared';
+import {
+  CONTEXT_EXPAND_STEP,
+  computeDiffGaps,
+  sliceGapLines,
+  type GapExpansion,
+} from './diff-context.js';
+import { GapExpanderRow } from './DiffContextRows.js';
 
 // ---------- shiki 异步高亮（按需缓存） ----------
 
@@ -142,11 +149,55 @@ export interface DiffViewerProps {
   remoteComments: Array<{ id: number; author: string; filePath: string | null; side: string | null; line: number | null; body: string }>;
   onLineSelect: (selection: { side: DiffSide; startLine: number; endLine: number }) => void;
   onCodeLineClick?: (side: DiffSide, lineNo: number) => void;
+  fullLines?: string[] | null;
+  loadingFullLines?: boolean;
+  fullLinesError?: string | null;
+  expandAll?: boolean;
+  resetToken?: number;
+  onRequestFullLines?: () => void;
+  onHasPartialExpansionChange?: (has: boolean) => void;
 }
 
-export function DiffViewer({ file, layout, activeAnchor, remoteComments, onLineSelect, onCodeLineClick }: DiffViewerProps) {
+export function DiffViewer({
+  file,
+  layout,
+  activeAnchor,
+  remoteComments,
+  onLineSelect,
+  onCodeLineClick,
+  fullLines = null,
+  loadingFullLines = false,
+  fullLinesError = null,
+  expandAll = false,
+  resetToken = 0,
+  onRequestFullLines,
+  onHasPartialExpansionChange,
+}: DiffViewerProps) {
   // 人工划行选择（单击直接单行建评；Shift+点击起止两行选中区间）
   const [pending, setPending] = useState<{ side: DiffSide; line: number } | null>(null);
+  const [gapExpansions, setGapExpansions] = useState<Record<number, GapExpansion>>({});
+
+  useEffect(() => {
+    setGapExpansions({});
+  }, [resetToken, file.path, file.fileHunkHash]);
+
+  useEffect(() => {
+    onHasPartialExpansionChange?.(Object.keys(gapExpansions).length > 0);
+  }, [gapExpansions, onHasPartialExpansionChange]);
+
+  const handleGapExpand = (gapId: number, mode: 'up' | 'down' | 'all') => {
+    if (!fullLines) onRequestFullLines?.();
+    setGapExpansions((prev) => {
+      const cur = prev[gapId] ?? { fromTop: 0, fromBottom: 0 };
+      if (mode === 'all') {
+        return { ...prev, [gapId]: { fromTop: Number.MAX_SAFE_INTEGER, fromBottom: 0 } };
+      }
+      if (mode === 'down') {
+        return { ...prev, [gapId]: { ...cur, fromTop: cur.fromTop + CONTEXT_EXPAND_STEP } };
+      }
+      return { ...prev, [gapId]: { ...cur, fromBottom: cur.fromBottom + CONTEXT_EXPAND_STEP } };
+    });
+  };
 
   const isAnchorActive = (line: DiffLine): boolean => {
     if (!activeAnchor || activeAnchor.filePath !== file.path) return false;
@@ -180,13 +231,60 @@ export function DiffViewer({ file, layout, activeAnchor, remoteComments, onLineS
     return map;
   }, [remoteComments, file.path]);
 
+  const gaps = useMemo(
+    () => computeDiffGaps(file, fullLines ? fullLines.length : null),
+    [file, fullLines],
+  );
+  const colSpan = layout === 'split' ? 4 : 3;
+
   if (file.hunks.length === 0) {
+    if (!file.isBinary && expandAll && fullLines && fullLines.length > 0) {
+      const allLines: DiffLine[] = fullLines.map((content, idx) => ({
+        type: 'context',
+        content,
+        oldLine: file.status === 'added' ? null : idx + 1,
+        newLine: file.status === 'deleted' ? null : idx + 1,
+      }));
+      return (
+        <div className="overflow-x-auto rounded-md border border-[#1e2536] bg-[#0d1119]">
+          <table className="mono w-full table-fixed border-collapse text-[12.5px] leading-[1.55]">
+            {layout === 'split' ? (
+              <colgroup>
+                <col style={{ width: '44px' }} />
+                <col />
+                <col style={{ width: '44px' }} />
+                <col />
+              </colgroup>
+            ) : (
+              <colgroup>
+                <col style={{ width: '48px' }} />
+                <col style={{ width: '48px' }} />
+                <col />
+              </colgroup>
+            )}
+            <tbody>
+              <ExpandedContextRows
+                filePath={file.path}
+                cacheKey={`full:${file.fileBlobSha}`}
+                lines={allLines}
+                layout={layout}
+              />
+            </tbody>
+          </table>
+        </div>
+      );
+    }
     return (
       <div className="rounded-md border border-[#1e2536] bg-[#0f1420] p-4 text-xs text-slate-500">
-        {file.isBinary ? '二进制文件，无法展示 Diff' : '该文件无内容级变更（如纯重命名）'}
+        {file.isBinary ? '二进制文件，无法展示 Diff' : '该文件无内容级变更（如纯重命名，可点击右上角「展开全文」查看完整代码）'}
       </div>
     );
   }
+
+  const bottomGap = gaps[file.hunks.length];
+  const slicedBottom = bottomGap
+    ? sliceGapLines(bottomGap, gapExpansions[bottomGap.id], expandAll, file, fullLines)
+    : null;
 
   return (
     <div className="overflow-x-auto rounded-md border border-[#1e2536] bg-[#0d1119]">
@@ -206,22 +304,151 @@ export function DiffViewer({ file, layout, activeAnchor, remoteComments, onLineS
           </colgroup>
         )}
         <tbody>
-          {file.hunks.map((hunk) => (
-            <HunkRows
-              key={hunk.hunkHash}
-              hunk={hunk}
-              layout={layout}
-              file={file}
-              isAnchorActive={isAnchorActive}
-              onLineClick={handleLineClick}
-              onCodeLineClick={onCodeLineClick}
-              pending={pending}
-              remoteByLine={remoteByLine}
-            />
-          ))}
+          {file.hunks.map((hunk, hunkIdx) => {
+            const gap = gaps[hunkIdx];
+            const sliced = gap
+              ? sliceGapLines(gap, gapExpansions[gap.id], expandAll, file, fullLines)
+              : null;
+            const hasVisibleExpander = Boolean(gap && sliced && sliced.remainingCount !== 0);
+            const showHunkHeader = !expandAll && !hasVisibleExpander && (gap?.totalCount ?? 0) === 0;
+            return (
+              <Fragment key={hunk.hunkHash}>
+                {gap && sliced && (
+                  <>
+                    {sliced.topLines.length > 0 && (
+                      <ExpandedContextRows
+                        filePath={file.path}
+                        cacheKey={`gap:${gap.id}:top:${sliced.topLines[0]?.newLine ?? sliced.topLines[0]?.oldLine}:${sliced.topLines.length}`}
+                        lines={sliced.topLines}
+                        layout={layout}
+                      />
+                    )}
+                    <GapExpanderRow
+                      gap={gap}
+                      remainingCount={sliced.remainingCount}
+                      colSpan={colSpan}
+                      hunkHeader={sliced.bottomLines.length === 0 ? hunk.header : undefined}
+                      loading={loadingFullLines}
+                      error={fullLinesError}
+                      onExpand={handleGapExpand}
+                    />
+                    {sliced.bottomLines.length > 0 && (
+                      <ExpandedContextRows
+                        filePath={file.path}
+                        cacheKey={`gap:${gap.id}:bot:${sliced.bottomLines[0]?.newLine ?? sliced.bottomLines[0]?.oldLine}:${sliced.bottomLines.length}`}
+                        lines={sliced.bottomLines}
+                        layout={layout}
+                      />
+                    )}
+                  </>
+                )}
+                <HunkRows
+                  hunk={hunk}
+                  layout={layout}
+                  file={file}
+                  showHeader={showHunkHeader}
+                  isAnchorActive={isAnchorActive}
+                  onLineClick={handleLineClick}
+                  onCodeLineClick={onCodeLineClick}
+                  pending={pending}
+                  remoteByLine={remoteByLine}
+                />
+              </Fragment>
+            );
+          })}
+          {bottomGap && slicedBottom && (
+            <>
+              {slicedBottom.topLines.length > 0 && (
+                <ExpandedContextRows
+                  filePath={file.path}
+                  cacheKey={`gap:${bottomGap.id}:top:${slicedBottom.topLines[0]?.newLine ?? slicedBottom.topLines[0]?.oldLine}:${slicedBottom.topLines.length}`}
+                  lines={slicedBottom.topLines}
+                  layout={layout}
+                />
+              )}
+              <GapExpanderRow
+                gap={bottomGap}
+                remainingCount={slicedBottom.remainingCount}
+                colSpan={colSpan}
+                loading={loadingFullLines}
+                error={fullLinesError}
+                onExpand={handleGapExpand}
+              />
+            </>
+          )}
         </tbody>
       </table>
     </div>
+  );
+}
+
+/** 渲染展开的未改动上下文行（支持 Shiki 语法高亮与 Unified/Split 双布局） */
+function ExpandedContextRows({
+  filePath,
+  cacheKey,
+  lines,
+  layout,
+}: {
+  filePath: string;
+  cacheKey: string;
+  lines: DiffLine[];
+  layout: 'unified' | 'split';
+}) {
+  const plainLines = useMemo(() => lines.map((l) => l.content), [lines]);
+  const tokens = useHighlightedLines(filePath, cacheKey, plainLines);
+
+  if (layout === 'split') {
+    return (
+      <>
+        {lines.map((line, idx) => (
+          <tr key={`${line.oldLine ?? 'n'}-${line.newLine ?? 'n'}-${idx}`} className="align-top bg-[#0a0e16]">
+            <td
+              className="w-10 select-none border-r border-[#1e2536] bg-[#0c101a] px-1 text-right text-[11px] text-slate-600/80"
+              title="展开的上下文行"
+            >
+              {line.oldLine ?? ''}
+            </td>
+            <td className="break-words whitespace-pre-wrap px-2 text-slate-300/90">
+              <CodeSpan tokens={tokens[idx]} fallback={line.content} />
+            </td>
+            <td
+              className="w-11 select-none border-l border-r border-[#1e2536] bg-[#0c101a] px-1.5 text-right text-[11px] text-slate-600/80"
+              title="展开的上下文行"
+            >
+              {line.newLine ?? ''}
+            </td>
+            <td className="break-words whitespace-pre-wrap px-2 text-slate-300/90">
+              <CodeSpan tokens={tokens[idx]} fallback={line.content} />
+            </td>
+          </tr>
+        ))}
+      </>
+    );
+  }
+
+  return (
+    <>
+      {lines.map((line, idx) => (
+        <tr key={`${line.oldLine ?? 'n'}-${line.newLine ?? 'n'}-${idx}`} className="bg-[#0a0e16]">
+          <td
+            className="w-10 select-none border-r border-[#1e2536] bg-[#0c101a] px-1 text-right text-[11px] text-slate-600/80"
+            title="展开的上下文行"
+          >
+            {line.oldLine ?? ''}
+          </td>
+          <td
+            className="w-10 select-none border-r border-[#1e2536] bg-[#0c101a] px-1 text-right text-[11px] text-slate-600/80"
+            title="展开的上下文行"
+          >
+            {line.newLine ?? ''}
+          </td>
+          <td className="break-words whitespace-pre-wrap px-2.5 text-slate-300/90">
+            <span className="mr-1.5 inline-block w-3 select-none text-slate-600"> </span>
+            <CodeSpan tokens={tokens[idx]} fallback={line.content} />
+          </td>
+        </tr>
+      ))}
+    </>
   );
 }
 
@@ -229,6 +456,7 @@ interface HunkRowsProps {
   hunk: DiffHunk;
   layout: 'unified' | 'split';
   file: DiffFile;
+  showHeader: boolean;
   isAnchorActive: (line: DiffLine) => boolean;
   onLineClick: (side: DiffSide, lineNo: number, shiftKey: boolean) => void;
   onCodeLineClick?: (side: DiffSide, lineNo: number) => void;
@@ -236,7 +464,7 @@ interface HunkRowsProps {
   remoteByLine: Map<number, Array<{ author: string; body: string }>>;
 }
 
-function HunkRows({ hunk, layout, file, isAnchorActive, onLineClick, onCodeLineClick, pending, remoteByLine }: HunkRowsProps) {
+function HunkRows({ hunk, layout, file, showHeader, isAnchorActive, onLineClick, onCodeLineClick, pending, remoteByLine }: HunkRowsProps) {
   const plainLines = useMemo(() => hunk.lines.map((l) => l.content), [hunk.lines]);
   const tokens = useHighlightedLines(file.path, hunk.hunkHash, plainLines);
 
@@ -273,11 +501,13 @@ function HunkRows({ hunk, layout, file, isAnchorActive, onLineClick, onCodeLineC
     }
     return (
       <>
-        <tr>
-          <td colSpan={4} className="border-y border-[#1e2536] bg-[#131a28] px-3 py-1 text-[11px] text-slate-500">
-            {hunk.header}
-          </td>
-        </tr>
+        {showHeader && (
+          <tr>
+            <td colSpan={4} className="border-y border-[#1e2536] bg-[#131a28] px-3 py-1 text-[11px] text-slate-500">
+              {hunk.header}
+            </td>
+          </tr>
+        )}
         {rows.map((row, idx) => (
           <tr key={idx} className="align-top">
             <td
@@ -315,11 +545,13 @@ function HunkRows({ hunk, layout, file, isAnchorActive, onLineClick, onCodeLineC
   // Unified 布局
   return (
     <>
-      <tr>
-        <td colSpan={3} className="border-y border-[#1e2536] bg-[#131a28] px-3 py-1 text-[11px] text-slate-500">
-          {hunk.header}
-        </td>
-      </tr>
+      {showHeader && (
+        <tr>
+          <td colSpan={3} className="border-y border-[#1e2536] bg-[#131a28] px-3 py-1 text-[11px] text-slate-500">
+            {hunk.header}
+          </td>
+        </tr>
+      )}
       {hunk.lines.map((line, ti) => {
         const active = isAnchorActive(line);
         const side: DiffSide = line.type === 'delete' ? 'LEFT' : 'RIGHT';

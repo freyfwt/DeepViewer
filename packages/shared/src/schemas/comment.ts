@@ -57,6 +57,34 @@ export const CommentThreadMsgSchema = z.object({
 });
 export type CommentThreadMsg = z.infer<typeof CommentThreadMsgSchema>;
 
+export const ContextDiscussionTargetTypeSchema = z.enum(['file_review', 'explanation']);
+export type ContextDiscussionTargetType = z.infer<typeof ContextDiscussionTargetTypeSchema>;
+
+/** 在导读 / 无问题检视讨论中，AI 若新发现可落地问题时输出的可选建议意见 */
+export const SuggestedCommentSchema = z.object({
+  side: DiffSideSchema,
+  startLine: z.number().int().nullable(),
+  endLine: z.number().int().nullable(),
+  severity: CommentSeveritySchema,
+  title: z.string().min(1),
+  body: z.string(),
+});
+export type SuggestedComment = z.infer<typeof SuggestedCommentSchema>;
+
+export const ContextThreadMsgSchema = z.object({
+  id: z.string(),
+  prId: z.string(),
+  headSha: z.string(),
+  targetType: ContextDiscussionTargetTypeSchema,
+  targetKey: z.string(),
+  role: z.enum(['user', 'assistant']),
+  content: z.string(),
+  suggestedComment: SuggestedCommentSchema.nullable(),
+  toolTraces: z.array(z.object({ tool: z.string(), summary: z.string() })),
+  createdAt: z.string(),
+});
+export type ContextThreadMsg = z.infer<typeof ContextThreadMsgSchema>;
+
 export const PublishReviewInputSchema = z.object({
   event: z.enum(['COMMENT', 'APPROVE', 'REQUEST_CHANGES', 'PENDING_DRAFT']),
   summaryBody: z.string().optional(), // 允许为空字符串或不传！

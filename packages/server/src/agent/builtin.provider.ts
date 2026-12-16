@@ -460,6 +460,26 @@ export async function runStreamingToolLoop(
   for (let step = 0; step < opts.maxToolSteps; step += 1) {
     assertNotAborted(signal);
     const lastStep = step === opts.maxToolSteps - 1;
+    let reasoningBuf = '';
+    let lastReasoningFlushAt = 0;
+    let reasoningResetPending = true;
+    const flushReasoning = (force = false) => {
+      if (!reasoningBuf) return;
+      const now = Date.now();
+      if (!force && now - lastReasoningFlushAt < 200 && reasoningBuf.length < 100) return;
+      const chunk = reasoningBuf;
+      reasoningBuf = '';
+      lastReasoningFlushAt = now;
+      const reset = reasoningResetPending;
+      reasoningResetPending = false;
+      void onEvent?.({
+        type: 'reasoning_delta',
+        delta: chunk,
+        step: step + 1,
+        ...(reset ? { reset: true } : {}),
+      });
+    };
+
     const stepResult = await client.complete({
       baseUrl: provider.baseUrl,
       apiKey: provider.apiKey,
@@ -471,11 +491,17 @@ export async function runStreamingToolLoop(
       extraHeaders: provider.extraHeaders,
       signal,
       stream: true,
+      onReasoningDelta: (delta) => {
+        reasoningBuf += delta;
+        flushReasoning(false);
+      },
       onDelta: (delta) => {
+        flushReasoning(true);
         finalContent += delta;
         void onEvent?.({ type: 'text_delta', delta });
       },
     });
+    flushReasoning(true);
     inputTokens += stepResult.usage?.inputTokens ?? 0;
     outputTokens += stepResult.usage?.outputTokens ?? 0;
 
@@ -563,6 +589,7 @@ import { runPrSummaryTask } from './tasks/pr-summary.task.js';
 import { runFileExplainTask, runBatchNonBusinessExplainTask } from './tasks/file-explain.task.js';
 import { runPrReviewTask } from './tasks/pr-review.task.js';
 import { runCommentDiscussTask } from './tasks/comment-discuss.task.js';
+import { runContextDiscussTask } from './tasks/context-discuss.task.js';
 import { runReviewSummaryTask } from './tasks/review-summary.task.js';
 
 export const builtinLlmAgentProvider: AgentProvider = {
@@ -584,6 +611,9 @@ export const builtinLlmAgentProvider: AgentProvider = {
           break;
         case 'comment_discuss':
           await runCommentDiscussTask(providerConfig, input, signal, emit);
+          break;
+        case 'context_discuss':
+          await runContextDiscussTask(providerConfig, input, signal, emit);
           break;
         case 'review_summary':
           await runReviewSummaryTask(providerConfig, input, signal, emit);

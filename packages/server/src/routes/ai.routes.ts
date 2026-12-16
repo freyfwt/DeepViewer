@@ -722,6 +722,12 @@ aiRoutes.delete('/api/prs/:repoId/:prNumber/task-outcomes/:kind', (c) => {
   return c.json({ cleared: taskRegistry.clearOutcome(`${repoId}:${prNumber}`, kind) });
 });
 
+aiRoutes.get('/api/tasks/active', (c) => {
+  const scopeKey = (c.req.query('scopeKey') ?? '').trim();
+  if (!scopeKey) return c.json([]);
+  return c.json(taskRegistry.listByScope(scopeKey));
+});
+
 aiRoutes.get('/api/tasks/:taskId/stream', (c) => {
   const taskId = c.req.param('taskId');
   return attachSseToTask(c, taskId);

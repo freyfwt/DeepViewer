@@ -12,4 +12,6 @@ export const qk = {
   prOverview: (repoId: string, prNumber: number) => ['pr-overview', repoId, prNumber] as const,
   prDiff: (repoId: string, prNumber: number) => ['pr-diff', repoId, prNumber] as const,
   commentThreads: (commentId: string) => ['comment-threads', commentId] as const,
+  contextThreads: (repoId: string, prNumber: number, targetType: string, targetKey: string) =>
+    ['context-threads', repoId, prNumber, targetType, targetKey] as const,
 };

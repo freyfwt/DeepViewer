@@ -356,6 +356,22 @@ describe('comment_discuss helpers', () => {
     expect(discuss.stripSuggestedRevision(text)).toBe('答案在这里。');
     expect(discuss.parseSuggestedRevision('no block')).toBeNull();
   });
+
+  it('parses and strips suggested_comment blocks for context discussions', async () => {
+    const ctxDiscuss = await import('../src/agent/tasks/context-discuss.task.js');
+    const raw =
+      '核实后发现第 42 行确实缺少空值检查。\n\n<suggested_comment>\n{"side":"RIGHT","startLine":42,"endLine":45,"severity":"bug","title":"缺少空值保护","body":"当 x 为空时会抛异常"}\n</suggested_comment>';
+    expect(ctxDiscuss.parseSuggestedComment(raw)).toEqual({
+      side: 'RIGHT',
+      startLine: 42,
+      endLine: 45,
+      severity: 'bug',
+      title: '缺少空值保护',
+      body: '当 x 为空时会抛异常',
+    });
+    expect(ctxDiscuss.stripSuggestedComment(raw)).toBe('核实后发现第 42 行确实缺少空值检查。');
+    expect(ctxDiscuss.parseSuggestedComment('normal reply')).toBeNull();
+  });
 });
 
 describe('anthropic consecutive user merge', () => {
@@ -1076,5 +1092,34 @@ describe('harness optimizations (parallel tools, dedup, context preloader, fallb
     const snap = reg.listByScope('repo1:42')[0]!;
     expect(snap.traces.map((t) => t.label)).toEqual(['a.py · 第 1/10 轮推理中…', '读取 src/a.py:1-40']);
     expect(snap.reasoningByFile?.['src/a.py']).toBe('正在检查空指针边界');
+
+    // 验证 runStreamingToolLoop 推送 reasoning_delta 且 TaskRegistry 缓存 latestContent
+    const { runStreamingToolLoop } = await import('../src/agent/builtin.provider.js');
+    const streamEvents: Array<Record<string, unknown>> = [];
+    const streamClient = {
+      async complete(opts: { onReasoningDelta?: (d: string) => void; onDelta?: (d: string) => void }) {
+        opts.onReasoningDelta?.('先验证调用方约束');
+        opts.onDelta?.('结论：存在风险');
+        return { content: '结论：存在风险', toolCalls: [] };
+      },
+    };
+    const streamRes = await runStreamingToolLoop({
+      client: streamClient,
+      provider: providerConfig,
+      systemPrompt: 'sys',
+      messages: [{ role: 'user', content: 'q' }],
+      tools: [],
+      executeTool: async () => '',
+      signal,
+      maxToolSteps: 3,
+      onEvent: (ev) => {
+        streamEvents.push(ev as unknown as Record<string, unknown>);
+      },
+    });
+    expect(streamRes.content).toBe('结论：存在风险');
+    expect(streamEvents.some((e) => e['type'] === 'reasoning_delta' && e['delta'] === '先验证调用方约束')).toBe(true);
+
+    reg.publish(task, { type: 'text_delta', taskId: task.taskId, delta: '部分回答' });
+    expect(reg.listByScope('repo1:42')[0]!.latestContent).toBe('部分回答');
   });
 });

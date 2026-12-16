@@ -39,6 +39,7 @@ import { DiffViewer } from '../components/diff/DiffViewer.js';
 import { FileCardsColumn } from '../components/cards/FileCardsColumn.js';
 import { TaskTraceDrawer } from '../components/cards/ReviewTracePanel.js';
 import { CommentDiscussionDrawer } from '../components/drawer/CommentDiscussionDrawer.js';
+import { ContextDiscussionDrawer } from '../components/drawer/ContextDiscussionDrawer.js';
 import { ReviewSummaryModal } from '../components/modals/ReviewSummaryModal.js';
 import { PublishReviewModal } from '../components/modals/PublishReviewModal.js';
 import { cn, SEVERITY_META, FILE_STATUS_META } from '../components/ui/base.js';
@@ -94,6 +95,8 @@ export function PrDetailPage() {
   const setDraftLineSelection = useWorkbenchStore((s) => s.setDraftLineSelection);
   const activeDiscussionCommentId = useWorkbenchStore((s) => s.activeDiscussionCommentId);
   const setActiveDiscussionCommentId = useWorkbenchStore((s) => s.setActiveDiscussionCommentId);
+  const activeContextDiscussion = useWorkbenchStore((s) => s.activeContextDiscussion);
+  const setActiveContextDiscussion = useWorkbenchStore((s) => s.setActiveContextDiscussion);
   const setRunningTask = useWorkbenchStore((s) => s.setRunningTask);
   const updateRunningTask = useWorkbenchStore((s) => s.updateRunningTask);
 
@@ -886,6 +889,21 @@ export function PrDetailPage() {
           comment={discussedComment}
           onClose={() => setActiveDiscussionCommentId(null)}
           onCommentUpdated={updateCommentInCache}
+        />
+      )}
+      {activeContextDiscussion && (
+        <ContextDiscussionDrawer
+          repoId={repoId!}
+          prNumber={prNumber}
+          target={activeContextDiscussion}
+          onClose={() => setActiveContextDiscussion(null)}
+          onCommentCreated={(created) => {
+            updateDiffCache((old) =>
+              old.comments.some((c) => c.id === created.id)
+                ? old
+                : { ...old, comments: [...old.comments, created] },
+            );
+          }}
         />
       )}
     </div>

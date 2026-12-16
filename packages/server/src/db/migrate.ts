@@ -155,6 +155,21 @@ export function runMigrations(db: Database.Database): void {
       published_at TEXT,
       updated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS context_threads (
+      id TEXT PRIMARY KEY,
+      pr_id TEXT NOT NULL REFERENCES pull_requests(id) ON DELETE CASCADE,
+      head_sha TEXT NOT NULL,
+      target_type TEXT NOT NULL,
+      target_key TEXT NOT NULL,
+      role TEXT NOT NULL,
+      content TEXT NOT NULL,
+      suggested_comment_json TEXT,
+      tool_traces_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_context_threads_target
+      ON context_threads(pr_id, head_sha, target_type, target_key);
   `);
 
   // 幂等增量列迁移（兼容已存在的旧版 SQLite 数据库）

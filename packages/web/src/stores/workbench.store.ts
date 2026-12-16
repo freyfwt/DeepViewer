@@ -1,5 +1,21 @@
 import { create } from 'zustand';
-import type { CommentSeverity, DiffSide, SseEvent, TaskTraceEntry } from '@deepviewer/shared';
+import type {
+  CommentSeverity,
+  ContextDiscussionTargetType,
+  DiffSide,
+  ExplanationBlock,
+  FileReview,
+  SseEvent,
+  TaskTraceEntry,
+} from '@deepviewer/shared';
+
+export interface ActiveContextDiscussion {
+  targetType: ContextDiscussionTargetType;
+  targetKey: string;
+  filePath: string;
+  block?: ExplanationBlock;
+  fileReview?: FileReview;
+}
 
 const MAX_CLIENT_TRACES = 80;
 const MAX_CLIENT_REASONING = 2_400;
@@ -45,6 +61,7 @@ interface WorkbenchState {
   activeAnchor: ActiveAnchor | null;
   draftLineSelection: DraftLineSelection | null;
   activeDiscussionCommentId: string | null;
+  activeContextDiscussion: ActiveContextDiscussion | null;
   runningTasks: Partial<Record<'sync' | 'explain' | 'review' | 'summary' | 'reviewSummary', RunningTask>>;
 
   setDiffLayout: (layout: 'unified' | 'split') => void;
@@ -58,6 +75,7 @@ interface WorkbenchState {
   setActiveAnchor: (anchor: ActiveAnchor | null) => void;
   setDraftLineSelection: (selection: DraftLineSelection | null) => void;
   setActiveDiscussionCommentId: (id: string | null) => void;
+  setActiveContextDiscussion: (target: ActiveContextDiscussion | null) => void;
   setRunningTask: (kind: keyof WorkbenchState['runningTasks'], task: RunningTask | null) => void;
   updateRunningTask: (
     kind: keyof WorkbenchState['runningTasks'],
@@ -89,6 +107,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set) => ({
   activeAnchor: null,
   draftLineSelection: null,
   activeDiscussionCommentId: null,
+  activeContextDiscussion: null,
   runningTasks: {},
 
   setDiffLayout: (diffLayout) => set({ diffLayout }),
@@ -117,7 +136,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set) => ({
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
   setActiveAnchor: (activeAnchor) => set({ activeAnchor }),
   setDraftLineSelection: (draftLineSelection) => set({ draftLineSelection }),
-  setActiveDiscussionCommentId: (activeDiscussionCommentId) => set({ activeDiscussionCommentId }),
+  setActiveDiscussionCommentId: (activeDiscussionCommentId) =>
+    set((s) => ({
+      activeDiscussionCommentId,
+      ...(activeDiscussionCommentId ? { activeContextDiscussion: null } : { activeContextDiscussion: s.activeContextDiscussion }),
+    })),
+  setActiveContextDiscussion: (activeContextDiscussion) =>
+    set((s) => ({
+      activeContextDiscussion,
+      ...(activeContextDiscussion ? { activeDiscussionCommentId: null } : { activeDiscussionCommentId: s.activeDiscussionCommentId }),
+    })),
   setRunningTask: (kind, task) =>
     set((s) => {
       const runningTasks = { ...s.runningTasks };

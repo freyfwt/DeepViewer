@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { X, Sparkles, RefreshCw, ChevronDown, Check } from 'lucide-react';
-import type { CommentThreadMsg, ReviewComment } from '@deepviewer/shared';
-import { api, apiPatch, consumeSsePost } from '../../lib/api.js';
+import { X, Sparkles, ChevronDown, Check, Square } from 'lucide-react';
+import type { CommentThreadMsg, ReviewComment, SseEvent, TaskTraceEntry } from '@deepviewer/shared';
+import { api, apiPatch, apiPost, consumeSseGet, consumeSsePost } from '../../lib/api.js';
 import { qk } from '../../lib/query-keys.js';
 import { Markdown, cn } from '../ui/base.js';
+import { DiscussionStreamBox } from './DiscussionStreamBox.js';
 
 /**
  * 单条检视意见的 AI 讨论抽屉：
@@ -30,53 +31,144 @@ export function CommentDiscussionDrawer({
   });
 
   const [input, setInput] = useState('');
-  const [streaming, setStreaming] = useState<{ id: string; content: string } | null>(null);
-  const [streamTool, setStreamTool] = useState<string | null>(null);
+  const [pendingUserText, setPendingUserText] = useState<string | null>(null);
+  const [streaming, setStreaming] = useState<{
+    taskId?: string;
+    content: string;
+    reasoning: string;
+    tools: string[];
+    startedAt: number;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [applyingRevision, setApplyingRevision] = useState(false);
   const [appliedMsgId, setAppliedMsgId] = useState<string | null>(null);
   const streamEndRef = useRef<HTMLDivElement>(null);
+  const activeTaskIdRef = useRef<string | null>(null);
+  const streamAbortRef = useRef<AbortController | null>(null);
+  const scopeKey = `comment:${comment.id}`;
 
   useEffect(() => {
     streamEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [streaming?.content, streamTool]);
+  }, [streaming?.content, streaming?.reasoning, streaming?.tools.length, threadsQuery.data?.length, pendingUserText]);
+
+  const handleStreamEvent = (event: SseEvent) => {
+    if (event.type === 'task_started') {
+      activeTaskIdRef.current = event.taskId;
+      setStreaming((s) => (s ? { ...s, taskId: event.taskId } : s));
+      void queryClient.invalidateQueries({ queryKey: qk.commentThreads(comment.id) });
+    } else if (event.type === 'text_delta') {
+      setStreaming((s) => (s ? { ...s, content: s.content + event.delta } : s));
+    } else if (event.type === 'reasoning_delta') {
+      setStreaming((s) =>
+        s
+          ? {
+              ...s,
+              reasoning: (event.reset ? event.delta : `${s.reasoning}${event.delta}`).slice(-4_000),
+            }
+          : s,
+      );
+    } else if (event.type === 'tool_call') {
+      const label = event.summary || event.tool;
+      setStreaming((s) => (s ? { ...s, tools: [...s.tools, label].slice(-30) } : s));
+    } else if (event.type === 'discussion_message') {
+      activeTaskIdRef.current = null;
+      setStreaming(null);
+      setPendingUserText(null);
+      void queryClient.invalidateQueries({ queryKey: qk.commentThreads(comment.id) });
+      void queryClient.invalidateQueries({ queryKey: qk.prDiff(repoId, prNumber) });
+    } else if (event.type === 'error') {
+      activeTaskIdRef.current = null;
+      if (event.code !== 'TASK_ABORTED') setError(event.message);
+      setStreaming(null);
+      setPendingUserText(null);
+      void queryClient.invalidateQueries({ queryKey: qk.commentThreads(comment.id) });
+    }
+  };
+
+  useEffect(() => {
+    let unmounted = false;
+    const reconnectController = new AbortController();
+    void api<
+      Array<{
+        taskId: string;
+        kind: string;
+        startedAt: number;
+        latestContent?: string;
+        latestReasoning?: string;
+        traces?: TaskTraceEntry[];
+      }>
+    >(`/api/tasks/active?scopeKey=${encodeURIComponent(scopeKey)}`)
+      .then((tasks) => {
+        if (unmounted || tasks.length === 0) return;
+        const active = tasks[0]!;
+        if (activeTaskIdRef.current === active.taskId) return;
+        activeTaskIdRef.current = active.taskId;
+        streamAbortRef.current = reconnectController;
+        setStreaming({
+          taskId: active.taskId,
+          content: active.latestContent ?? '',
+          reasoning: active.latestReasoning ?? '',
+          tools: (active.traces ?? []).filter((t) => t.kind === 'tool').map((t) => t.label),
+          startedAt: active.startedAt,
+        });
+        void consumeSseGet(
+          `/api/tasks/${encodeURIComponent(active.taskId)}/stream`,
+          { onEvent: (ev) => { if (!unmounted) handleStreamEvent(ev); } },
+          reconnectController.signal,
+        ).finally(() => {
+          if (unmounted) return;
+          if (activeTaskIdRef.current === active.taskId) activeTaskIdRef.current = null;
+          setStreaming(null);
+          void queryClient.invalidateQueries({ queryKey: qk.commentThreads(comment.id) });
+        });
+      })
+      .catch(() => {});
+
+    return () => {
+      unmounted = true;
+      reconnectController.abort();
+      streamAbortRef.current?.abort();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scopeKey]);
+
+  const stopGeneration = () => {
+    const taskId = activeTaskIdRef.current ?? streaming?.taskId;
+    if (taskId) {
+      void apiPost(`/api/tasks/${encodeURIComponent(taskId)}/cancel`, {}).catch(() => {});
+    }
+    streamAbortRef.current?.abort();
+    activeTaskIdRef.current = null;
+    setStreaming(null);
+    setPendingUserText(null);
+    setTimeout(() => {
+      void queryClient.invalidateQueries({ queryKey: qk.commentThreads(comment.id) });
+    }, 250);
+  };
 
   const send = useMutation({
     mutationFn: async (message: string) => {
       setError(null);
-      const tempId = `stream-${Date.now()}`;
-      setStreaming({ id: tempId, content: '' });
+      setPendingUserText(message);
+      setStreaming({ content: '', reasoning: '', tools: [], startedAt: Date.now() });
       const controller = new AbortController();
+      streamAbortRef.current = controller;
       await consumeSsePost(
         `/api/comments/${comment.id}/discuss`,
         { message },
         {
-          onEvent: (event) => {
-            if (event.type === 'text_delta') {
-              setStreaming((s) => (s ? { ...s, content: s.content + event.delta } : s));
-            } else if (event.type === 'tool_call') {
-              setStreamTool(event.summary || event.tool);
-            } else if (event.type === 'discussion_message') {
-              // 服务端完整回复落库后推送
-              setStreaming(null);
-              setStreamTool(null);
-              void queryClient.invalidateQueries({ queryKey: qk.commentThreads(comment.id) });
-              void queryClient.invalidateQueries({ queryKey: qk.prDiff(repoId, prNumber) });
-            } else if (event.type === 'error') {
-              setError(event.message);
-              setStreaming(null);
-              setStreamTool(null);
-            }
-          },
+          onEvent: handleStreamEvent,
           onError: (err) => {
-            setError(err.message);
+            if (!controller.signal.aborted) setError(err.message);
             setStreaming(null);
+            setPendingUserText(null);
           },
         },
         controller.signal,
       );
       setStreaming(null);
-      setStreamTool(null);
+      setPendingUserText(null);
+      void queryClient.invalidateQueries({ queryKey: qk.commentThreads(comment.id) });
     },
   });
 
@@ -148,17 +240,19 @@ export function CommentDiscussionDrawer({
             onCloseDrawer={onClose}
           />
         ))}
-        {streaming && (
-          <div className="rounded-lg bg-[#141a28] p-3">
-            {streamTool && (
-              <p className="mono mb-1.5 flex items-center gap-1 text-[11px] text-slate-500">
-                <RefreshCw className="h-3 w-3 animate-spin" /> {streamTool}
-              </p>
-            )}
-            <div className="md-body whitespace-pre-wrap text-[13px] text-slate-300">
-              {streaming.content || '思考中...'}
-            </div>
+        {pendingUserText && threads[threads.length - 1]?.role !== 'user' && (
+          <div className="ml-8 rounded-lg bg-[#1b2742] p-3 text-[13px] text-slate-100">
+            <div className="whitespace-pre-wrap break-words leading-relaxed">{pendingUserText}</div>
           </div>
+        )}
+        {streaming && (
+          <DiscussionStreamBox
+            content={streaming.content}
+            reasoning={streaming.reasoning}
+            tools={streaming.tools}
+            startedAt={streaming.startedAt}
+            onStop={stopGeneration}
+          />
         )}
         {error && <p className="rounded bg-red-500/10 px-3 py-2 text-xs text-red-400">{error}</p>}
         <div ref={streamEndRef} />
@@ -179,17 +273,27 @@ export function CommentDiscussionDrawer({
           placeholder="输入问题…（Cmd/Ctrl + Enter 发送）"
           className="w-full resize-none rounded-md border border-[#2a3247] bg-[#0f1420] px-3 py-2 text-[13px] text-slate-200 outline-none placeholder:text-slate-600 focus:border-[#4a6dd6]"
         />
-        <div className="mt-2 flex justify-end">
-          <button
-            onClick={() => {
-              send.mutate(input.trim());
-              setInput('');
-            }}
-            disabled={!input.trim() || send.isPending}
-            className="rounded-md bg-[#3b62d9] px-4 py-1.5 text-[13px] text-white hover:bg-[#4a72e8] disabled:opacity-50"
-          >
-            发送
-          </button>
+        <div className="mt-2 flex justify-end gap-2">
+          {streaming ? (
+            <button
+              type="button"
+              onClick={stopGeneration}
+              className="flex items-center gap-1 rounded-md border border-red-500/50 bg-red-500/15 px-4 py-1.5 text-[13px] text-red-300 hover:bg-red-500/25 hover:text-red-200"
+            >
+              <Square className="h-3 w-3 fill-current" /> 停止推理
+            </button>
+          ) : (
+            <button
+              onClick={() => {
+                send.mutate(input.trim());
+                setInput('');
+              }}
+              disabled={!input.trim() || send.isPending}
+              className="rounded-md bg-[#3b62d9] px-4 py-1.5 text-[13px] text-white hover:bg-[#4a72e8] disabled:opacity-50"
+            >
+              发送
+            </button>
+          )}
         </div>
       </div>
     </div>

@@ -105,9 +105,9 @@ ${userMessage}`;
         await emit({
           type: 'tool_call',
           tool: event.tool,
-          summary: executor.getLastSummary() ?? event.summary,
+          summary: event.summary || executor.getLastSummary() || event.tool,
         });
-      } else if (event.type === 'text_delta') {
+      } else if (event.type === 'text_delta' || event.type === 'reasoning_delta') {
         await emit(event);
       }
     },

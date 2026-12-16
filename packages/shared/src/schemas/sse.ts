@@ -1,6 +1,6 @@
 import type { FileExplanation, FileReview } from './analysis.js';
 import type { PrSummary } from './analysis.js';
-import type { ReviewComment, CommentThreadMsg } from './comment.js';
+import type { ReviewComment, CommentThreadMsg, ContextThreadMsg } from './comment.js';
 
 /** 运行中任务轨迹条（用于前端实时时间线与刷新恢复） */
 export interface TaskTraceEntry {
@@ -38,6 +38,7 @@ export type SseEvent =
   | { type: 'review_comment'; taskId: string; comment: ReviewComment }
   | { type: 'pr_summary'; taskId: string; summary: PrSummary }
   | { type: 'discussion_message'; taskId: string; message: CommentThreadMsg }
+  | { type: 'context_discussion_message'; taskId: string; message: ContextThreadMsg }
   | {
       type: 'review_summary';
       taskId: string;

@@ -18,6 +18,7 @@ export interface ActiveTaskSnapshot {
   lastToolCall?: string;
   traces: TaskTraceEntry[];
   latestReasoning?: string;
+  latestContent?: string;
   reasoningByFile?: Record<string, string>;
 }
 
@@ -44,6 +45,7 @@ interface RunningTask {
   lastToolCall?: string;
   traces: TaskTraceEntry[];
   latestReasoning: string;
+  latestContent: string;
   reasoningByFile: Record<string, string>;
   subscribers: Set<(event: SseEvent) => void>;
   done: boolean;
@@ -71,6 +73,7 @@ export class TaskRegistry {
       startedAt: Date.now(),
       traces: [],
       latestReasoning: '',
+      latestContent: '',
       reasoningByFile: {},
       subscribers: new Set(),
       done: false,
@@ -102,6 +105,7 @@ export class TaskRegistry {
         lastToolCall: task.lastToolCall,
         traces: [...task.traces],
         ...(task.latestReasoning ? { latestReasoning: task.latestReasoning } : {}),
+        ...(task.latestContent ? { latestContent: task.latestContent } : {}),
         ...(Object.keys(task.reasoningByFile).length > 0
           ? { reasoningByFile: { ...task.reasoningByFile } }
           : {}),
@@ -151,6 +155,8 @@ export class TaskRegistry {
           task.reasoningByFile[fp] = `${prev}${event.delta}`.slice(-MAX_REASONING_BUFFER);
         }
       }
+    } else if (event.type === 'text_delta') {
+      task.latestContent = `${task.latestContent}${event.delta}`.slice(-16_000);
     }
     for (const sub of [...task.subscribers]) {
       try {

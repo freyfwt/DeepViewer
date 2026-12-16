@@ -286,6 +286,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 if (addError) setAddError(null);
               }}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === 'Enter' && repoInput.trim()) addRepo.mutate(repoInput.trim());
                 if (e.key === 'Escape') setAddRepoOpen(false);
               }}
@@ -351,6 +352,7 @@ function QuickJumpInput() {
         value={value}
         onChange={(e) => setValue(e.target.value)}
         onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
           if (e.key === 'Enter') void jump();
           if (e.key === 'Escape') setValue('');
         }}

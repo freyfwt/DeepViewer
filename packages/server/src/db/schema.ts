@@ -157,3 +157,18 @@ export const reviewDrafts = sqliteTable('review_drafts', {
   publishedAt: text('published_at'),
   updatedAt: text('updated_at').notNull(),
 });
+
+export const contextThreads = sqliteTable('context_threads', {
+  id: text('id').primaryKey(),
+  prId: text('pr_id')
+    .notNull()
+    .references(() => pullRequests.id, { onDelete: 'cascade' }),
+  headSha: text('head_sha').notNull(),
+  targetType: text('target_type').notNull(), // 'file_review' | 'explanation'
+  targetKey: text('target_key').notNull(), // filePath 或 `${filePath}::${blockId}`
+  role: text('role').notNull(), // 'user' | 'assistant'
+  content: text('content').notNull(),
+  suggestedCommentJson: text('suggested_comment_json'),
+  toolTracesJson: text('tool_traces_json').notNull().default('[]'),
+  createdAt: text('created_at').notNull(),
+});

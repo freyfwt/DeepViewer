@@ -723,4 +723,51 @@ describe('prs.repo + comments + explanations', () => {
     expect(restored?.status).toBe('completed');
     expect(restored?.blocks).toHaveLength(1);
   });
+
+  it('persists context_threads separately for file_review and explanation targets', async () => {
+    const ctxThreadsRepo = await import('../src/db/repositories/context-threads.repo.js');
+    const sha = 'ctx_thread_sha_1';
+    ctxThreadsRepo.addContextThreadMsg({
+      prId,
+      headSha: sha,
+      targetType: 'file_review',
+      targetKey: 'src/ok.ts',
+      role: 'user',
+      content: '边界条件有没有漏查？',
+    });
+    ctxThreadsRepo.addContextThreadMsg({
+      prId,
+      headSha: sha,
+      targetType: 'file_review',
+      targetKey: 'src/ok.ts',
+      role: 'assistant',
+      content: '复核后发现第 12 行有空指针风险。',
+      suggestedComment: {
+        side: 'RIGHT',
+        startLine: 12,
+        endLine: 14,
+        severity: 'bug',
+        title: '空指针风险',
+        body: '需先判空',
+      },
+      toolTraces: [{ tool: 'read_file', summary: '读取 src/ok.ts:1-40' }],
+    });
+    ctxThreadsRepo.addContextThreadMsg({
+      prId,
+      headSha: sha,
+      targetType: 'explanation',
+      targetKey: 'src/ok.ts::blk-1',
+      role: 'user',
+      content: '解释下这里的并发设计',
+    });
+
+    const revMsgs = ctxThreadsRepo.listContextThreads(prId, sha, 'file_review', 'src/ok.ts');
+    expect(revMsgs).toHaveLength(2);
+    expect(revMsgs[1]!.suggestedComment?.title).toBe('空指针风险');
+    expect(revMsgs[1]!.toolTraces).toHaveLength(1);
+
+    const expMsgs = ctxThreadsRepo.listContextThreads(prId, sha, 'explanation', 'src/ok.ts::blk-1');
+    expect(expMsgs).toHaveLength(1);
+    expect(expMsgs[0]!.content).toBe('解释下这里的并发设计');
+  });
 });

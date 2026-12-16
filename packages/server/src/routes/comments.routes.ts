@@ -1,9 +1,12 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import {
+  ContextDiscussionTargetTypeSchema,
   CreateManualCommentInputSchema,
+  ExplanationBlockSchema,
   PatchCommentInputSchema,
   PublishReviewInputSchema,
+  type SuggestedComment,
 } from '@deepviewer/shared';
 import { getRepo } from '../db/repositories/repos.repo.js';
 import { requirePrByNumber } from '../db/repositories/prs.repo.js';
@@ -17,6 +20,9 @@ import {
   addThreadMsg,
   saveDraftSummary,
 } from '../db/repositories/comments.repo.js';
+import { listContextThreads, addContextThreadMsg } from '../db/repositories/context-threads.repo.js';
+import { getFileReview } from '../db/repositories/file-reviews.repo.js';
+import { getByFile as getExplanationByFile } from '../db/repositories/explanations.repo.js';
 import { getSettings } from '../db/repositories/settings.repo.js';
 import { listProviders, resolveProviderWithKey } from '../db/repositories/providers.repo.js';
 import { validateAndClampAnchor } from '../git/line-validator.js';
@@ -144,7 +150,10 @@ commentsRoutes.post('/api/comments/:id/discuss', async (c) => {
   const parsed = discussBodySchema.safeParse(body);
   if (!parsed.success) throw validationError('message 不能为空', parsed.error.issues);
 
-  return runSseTask(c, 'discuss', async ({ signal, emit, taskId }) => {
+  return runSseTask(
+    c,
+    'discuss',
+    async ({ signal, emit, taskId }) => {
     const settings = getSettings();
     const fallbackId = parsed.data.providerId ?? settings.defaultReviewProviderId ?? listProviders()[0]?.id ?? '';
     const providerResolved = resolveProviderWithKey(fallbackId);
@@ -168,23 +177,45 @@ commentsRoutes.post('/api/comments/:id/discuss', async (c) => {
     let content = '';
     let suggestedRevision: { title: string; body: string } | null = null;
     const toolTraces: Array<{ tool: string; summary: string }> = [];
-    for await (const event of events) {
-      if (event.type === 'text_delta') {
-        content += event.delta;
-        await emit({ type: 'text_delta', taskId, delta: event.delta });
-      } else if (event.type === 'tool_call') {
-        toolTraces.push({ tool: event.tool, summary: event.summary });
-        await emit({ type: 'tool_call', taskId, tool: event.tool, summary: event.summary });
-      } else if (event.type === 'result') {
-        const payload = event.payload as {
-          content: string;
-          suggestedRevision: { title: string; body: string } | null;
-          toolTraces?: Array<{ tool: string; summary: string }>;
-        };
-        content = payload.content || content;
-        suggestedRevision = payload.suggestedRevision;
-        if (payload.toolTraces) toolTraces.push(...payload.toolTraces);
+    try {
+      for await (const event of events) {
+        if (event.type === 'text_delta') {
+          content += event.delta;
+          await emit({ type: 'text_delta', taskId, delta: event.delta });
+        } else if (event.type === 'reasoning_delta') {
+          await emit({
+            type: 'reasoning_delta',
+            taskId,
+            delta: event.delta,
+            ...(event.step !== undefined ? { step: event.step } : {}),
+            ...(event.reset ? { reset: true } : {}),
+          });
+        } else if (event.type === 'tool_call') {
+          toolTraces.push({ tool: event.tool, summary: event.summary });
+          await emit({ type: 'tool_call', taskId, tool: event.tool, summary: event.summary });
+        } else if (event.type === 'result') {
+          const payload = event.payload as {
+            content: string;
+            suggestedRevision: { title: string; body: string } | null;
+            toolTraces?: Array<{ tool: string; summary: string }>;
+          };
+          content = payload.content || content;
+          suggestedRevision = payload.suggestedRevision;
+          if (payload.toolTraces) toolTraces.push(...payload.toolTraces);
+        }
       }
+    } catch (err) {
+      if (signal.aborted && content.trim().length > 0) {
+        const partial = addThreadMsg({
+          commentId: comment.id,
+          role: 'assistant',
+          content: `${content.trim()}\n\n_（已手动中断）_`,
+          suggestedRevision: null,
+          toolTraces,
+        });
+        await emit({ type: 'discussion_message', taskId, message: partial });
+      }
+      throw err;
     }
     // 3. 完整回复落库并推送
     const assistantMsg = addThreadMsg({
@@ -195,7 +226,164 @@ commentsRoutes.post('/api/comments/:id/discuss', async (c) => {
       toolTraces,
     });
     await emit({ type: 'discussion_message', taskId, message: assistantMsg });
-  });
+    },
+    { scopeKey: `comment:${comment.id}`, detachOnDisconnect: true },
+  );
+});
+
+// ---------- 导读卡片 & 无问题检视文件的 AI 深度讨论 ----------
+
+commentsRoutes.get('/api/prs/:repoId/:prNumber/context-threads', (c) => {
+  const repo = loadRepo(c.req.param('repoId'));
+  const prNumber = Number(c.req.param('prNumber'));
+  const prRow = requirePrByNumber(repo.id, prNumber);
+  const targetTypeParsed = ContextDiscussionTargetTypeSchema.safeParse(c.req.query('targetType'));
+  const targetKey = (c.req.query('targetKey') ?? '').trim();
+  if (!targetTypeParsed.success || !targetKey) {
+    throw validationError('缺少合法的 targetType 或 targetKey');
+  }
+  const activeSha = prRow.worktreeHeadSha ?? prRow.headSha;
+  return c.json(listContextThreads(prRow.id, activeSha, targetTypeParsed.data, targetKey));
+});
+
+const contextDiscussBodySchema = z.object({
+  targetType: ContextDiscussionTargetTypeSchema,
+  targetKey: z.string().min(1),
+  filePath: z.string().min(1),
+  blockId: z.string().optional(),
+  block: ExplanationBlockSchema.optional(),
+  message: z.string().min(1),
+  providerId: z.string().optional(),
+});
+
+commentsRoutes.post('/api/prs/:repoId/:prNumber/context-discuss', async (c) => {
+  const repo = loadRepo(c.req.param('repoId'));
+  const prNumber = Number(c.req.param('prNumber'));
+  const prRow = requirePrByNumber(repo.id, prNumber);
+  const body = await c.req.json().catch(() => null);
+  const parsed = contextDiscussBodySchema.safeParse(body);
+  if (!parsed.success) throw validationError('讨论请求参数不正确', parsed.error.issues);
+
+  const { targetType, targetKey, filePath, blockId, block, message, providerId } = parsed.data;
+  const activeSha = prRow.worktreeHeadSha ?? prRow.headSha;
+
+  return runSseTask(
+    c,
+    'discuss',
+    async ({ signal, emit, taskId }) => {
+    const settings = getSettings();
+    const fallbackId =
+      providerId ??
+      (targetType === 'explanation'
+        ? settings.defaultExplainProviderId ?? settings.defaultReviewProviderId
+        : settings.defaultReviewProviderId ?? settings.defaultExplainProviderId) ??
+      listProviders()[0]?.id ??
+      '';
+    const providerResolved = resolveProviderWithKey(fallbackId);
+    if (!providerResolved) {
+      throw new AppError(400, 'LLM_PROVIDER_NOT_CONFIGURED', '尚未配置 AI 模型');
+    }
+    const providerConfig: ResolvedProviderConfig = {
+      ...providerResolved.config,
+      apiKey: providerResolved.apiKey,
+    };
+
+    const ctx = await buildPrCtx(repo, prRow);
+    const history = listContextThreads(prRow.id, activeSha, targetType, targetKey);
+    const fileReview = targetType === 'file_review' ? getFileReview(prRow.id, activeSha, filePath) : null;
+    let explanationBlock = block ?? null;
+    if (targetType === 'explanation' && !explanationBlock) {
+      const exp = getExplanationByFile(prRow.id, activeSha, filePath);
+      if (exp) {
+        explanationBlock =
+          (blockId ? exp.blocks.find((b) => b.id === blockId) : exp.blocks[0]) ?? null;
+      }
+    }
+
+    addContextThreadMsg({
+      prId: prRow.id,
+      headSha: activeSha,
+      targetType,
+      targetKey,
+      role: 'user',
+      content: message,
+    });
+
+    const agent = getAgentProvider(providerConfig.kind);
+    const events = agent.runTask(
+      providerConfig,
+      {
+        kind: 'context_discuss',
+        ctx,
+        targetType,
+        filePath,
+        explanationBlock,
+        fileReview,
+        history,
+        userMessage: message,
+      },
+      signal,
+    );
+
+    let content = '';
+    let suggestedComment: SuggestedComment | null = null;
+    const toolTraces: Array<{ tool: string; summary: string }> = [];
+    try {
+      for await (const event of events) {
+        if (event.type === 'text_delta') {
+          content += event.delta;
+          await emit({ type: 'text_delta', taskId, delta: event.delta });
+        } else if (event.type === 'reasoning_delta') {
+          await emit({
+            type: 'reasoning_delta',
+            taskId,
+            delta: event.delta,
+            ...(event.step !== undefined ? { step: event.step } : {}),
+            ...(event.reset ? { reset: true } : {}),
+          });
+        } else if (event.type === 'tool_call') {
+          toolTraces.push({ tool: event.tool, summary: event.summary });
+          await emit({ type: 'tool_call', taskId, tool: event.tool, summary: event.summary });
+        } else if (event.type === 'result') {
+          const payload = event.payload as {
+            content: string;
+            suggestedComment?: SuggestedComment | null;
+          };
+          content = payload.content || content;
+          suggestedComment = payload.suggestedComment ?? null;
+        }
+      }
+    } catch (err) {
+      if (signal.aborted && content.trim().length > 0) {
+        const partial = addContextThreadMsg({
+          prId: prRow.id,
+          headSha: activeSha,
+          targetType,
+          targetKey,
+          role: 'assistant',
+          content: `${content.trim()}\n\n_（已手动中断）_`,
+          suggestedComment: null,
+          toolTraces,
+        });
+        await emit({ type: 'context_discussion_message', taskId, message: partial });
+      }
+      throw err;
+    }
+
+    const assistantMsg = addContextThreadMsg({
+      prId: prRow.id,
+      headSha: activeSha,
+      targetType,
+      targetKey,
+      role: 'assistant',
+      content,
+      suggestedComment,
+      toolTraces,
+    });
+    await emit({ type: 'context_discussion_message', taskId, message: assistantMsg });
+    },
+    { scopeKey: `ctx:${repo.id}:${prNumber}:${targetType}:${targetKey}`, detachOnDisconnect: true },
+  );
 });
 
 // ---------- 总结所有意见（SSE） ----------

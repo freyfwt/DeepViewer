@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { BookOpen, AlignStartVertical } from 'lucide-react';
+import { BookOpen, AlignStartVertical, MessageSquare } from 'lucide-react';
 import type { ExplanationBlock } from '@deepviewer/shared';
 import { Markdown, cn } from '../ui/base.js';
 
@@ -8,9 +8,10 @@ export interface ExplanationCardProps {
   filePath: string;
   active: boolean;
   onActivate: () => void;
+  onDiscuss?: () => void;
 }
 
-export function ExplanationCard({ block, filePath, active, onActivate }: ExplanationCardProps) {
+export function ExplanationCard({ block, filePath, active, onActivate, onDiscuss }: ExplanationCardProps) {
   const [expanded, setExpanded] = useState(true);
   return (
     <div
@@ -48,11 +49,23 @@ export function ExplanationCard({ block, filePath, active, onActivate }: Explana
               <Markdown className="text-slate-400">{block.meaning}</Markdown>
             </div>
           )}
-          {block.granularity !== 'file' && (
-            <p className="mono mt-2 text-[11px] text-slate-600">
-              {filePath}:{block.startLine}-{block.endLine}
-            </p>
-          )}
+          <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[#21293d] pt-2">
+            <span className="mono truncate text-[11px] text-slate-600">
+              {block.granularity !== 'file' ? `${filePath}:${block.startLine}-${block.endLine}` : filePath}
+            </span>
+            {onDiscuss && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDiscuss();
+                }}
+                className="flex shrink-0 items-center gap-1 rounded px-2 py-0.5 text-[11px] text-slate-400 hover:bg-[#1b2334] hover:text-[#8db2ff]"
+              >
+                <MessageSquare className="h-3 w-3" /> 与 AI 讨论
+              </button>
+            )}
+          </div>
         </div>
       )}
     </div>

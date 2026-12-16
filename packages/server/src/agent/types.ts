@@ -1,7 +1,11 @@
 import type { z } from 'zod';
 import type {
   CommentThreadMsg,
+  ContextDiscussionTargetType,
+  ContextThreadMsg,
   DiffFile,
+  ExplanationBlock,
+  FileReview,
   PrDetailMeta,
   RemotePrComment,
   ReviewComment,
@@ -40,6 +44,16 @@ export type AgentTaskInput =
       ctx: PrContext;
       comment: ReviewComment;
       history: CommentThreadMsg[];
+      userMessage: string;
+    }
+  | {
+      kind: 'context_discuss';
+      ctx: PrContext;
+      targetType: ContextDiscussionTargetType;
+      filePath: string;
+      explanationBlock?: ExplanationBlock | null;
+      fileReview?: FileReview | null;
+      history: ContextThreadMsg[];
       userMessage: string;
     }
   | {

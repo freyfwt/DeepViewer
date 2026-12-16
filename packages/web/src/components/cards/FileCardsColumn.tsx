@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { CheckCircle2, RotateCcw } from 'lucide-react';
+import { CheckCircle2, MessageSquare, RotateCcw } from 'lucide-react';
 import type { ExplanationBlock, FileExplanation, FileReview, ReviewComment } from '@deepviewer/shared';
 import { ExplanationCard } from './ExplanationCard.js';
 import { ReviewCommentCard } from './ReviewCommentCard.js';
@@ -40,6 +40,7 @@ export function FileCardsColumn({
   const activeAnchor = useWorkbenchStore((s) => s.activeAnchor);
   const setActiveAnchor = useWorkbenchStore((s) => s.setActiveAnchor);
   const setActiveDiscussionCommentId = useWorkbenchStore((s) => s.setActiveDiscussionCommentId);
+  const setActiveContextDiscussion = useWorkbenchStore((s) => s.setActiveContextDiscussion);
   const runningReview = useWorkbenchStore((s) => s.runningTasks['review']);
 
   const fileExplanations: ExplanationBlock[] = explanations.flatMap((e) =>
@@ -87,6 +88,14 @@ export function FileCardsColumn({
             filePath={filePath}
             active={activeAnchor?.cardId === key}
             onActivate={() => activateCard(key, block.side, block.startLine, block.endLine)}
+            onDiscuss={() =>
+              setActiveContextDiscussion({
+                targetType: 'explanation',
+                targetKey: `${filePath}::${block.id}`,
+                filePath,
+                block,
+              })
+            }
           />
         ),
       });
@@ -104,6 +113,14 @@ export function FileCardsColumn({
             filePath={filePath}
             active={activeAnchor?.cardId === key}
             onActivate={() => activateCard(key, block.side, block.startLine, block.endLine)}
+            onDiscuss={() =>
+              setActiveContextDiscussion({
+                targetType: 'explanation',
+                targetKey: `${filePath}::${block.id}`,
+                filePath,
+                block,
+              })
+            }
           />
         ),
       });
@@ -162,21 +179,37 @@ export function FileCardsColumn({
         />
       )}
       {entries.map((entry) => entry.render())}
-      {entries.length === 0 && reviewClean && (
+      {reviewClean && fileReview && (
         <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/[0.05] px-4 py-4 text-xs text-emerald-300/90">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 font-medium">
               <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
               AI 已检视该文件，未发现确凿问题
             </span>
-            {onReviewFile && (
+            <div className="flex shrink-0 items-center gap-1">
               <button
-                onClick={onReviewFile}
-                className="flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-emerald-400/80 hover:bg-emerald-500/15 hover:text-emerald-200"
+                type="button"
+                onClick={() =>
+                  setActiveContextDiscussion({
+                    targetType: 'file_review',
+                    targetKey: filePath,
+                    filePath,
+                    fileReview,
+                  })
+                }
+                className="flex shrink-0 items-center gap-1 rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-300 hover:bg-emerald-500/20 hover:text-white"
               >
-                <RotateCcw className="h-3 w-3" /> 重检
+                <MessageSquare className="h-3 w-3" /> 与 AI 讨论
               </button>
-            )}
+              {onReviewFile && (
+                <button
+                  onClick={onReviewFile}
+                  className="flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-emerald-400/80 hover:bg-emerald-500/15 hover:text-emerald-200"
+                >
+                  <RotateCcw className="h-3 w-3" /> 重检
+                </button>
+              )}
+            </div>
           </div>
           <p className="mt-1 text-[11px] text-slate-500">
             检视于 {new Date(fileReview.updatedAt).toLocaleString()}
@@ -187,7 +220,7 @@ export function FileCardsColumn({
           )}
         </div>
       )}
-      {!(entries.length === 0 && reviewClean) && showReviewTrace && fileReview?.trace && (
+      {!reviewClean && showReviewTrace && fileReview?.trace && (
         <CompletedReviewTraceDisclosure trace={fileReview.trace} model={fileReview.model} />
       )}
       {entries.length === 0 && !reviewClean && fileReview?.status !== 'running' && (

@@ -5,5 +5,5 @@ dist/
 *.log
 .env
 .env.*
-release/
-.cache/
+/release/
+/.cache/

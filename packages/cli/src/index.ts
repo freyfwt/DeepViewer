@@ -16,6 +16,7 @@ import {
   writeRuntimeInfo,
 } from './runtime.js';
 import { installDesktopApp, uninstallDesktopApp } from './installer.js';
+import { resolveAppVersion } from './version.js';
 
 /** Find an available port: auto-increment if occupied, or pick a random port when preferred is 0 */
 function findFreePort(preferred: number): Promise<number> {
@@ -85,7 +86,7 @@ async function launchDaemonAndOpen(opts: {
 program
   .name('deepviewer')
   .description('DeepViewer — Local-first PR code comprehension and review workbench')
-  .version('0.1.0')
+  .version(resolveAppVersion())
   .option('-p, --port <number>', 'Listening port (default 3456, auto-increments if occupied; 0 = random)', '3456')
   .option('--browser', 'Open in a regular tab of the system default browser instead of a standalone --app window', false)
   .option('--no-open', 'Start the local server only without opening a window')

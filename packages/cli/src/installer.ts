@@ -4,6 +4,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ensureAppDataDir } from '@deepviewer/server';
+import { resolveAppVersion } from './version.js';
 
 export interface InstallAppOptions {
   platform?: NodeJS.Platform;
@@ -66,6 +67,7 @@ function defaultMacAppDir(): string {
 }
 
 function buildMacInfoPlist(isNativeWindow: boolean): string {
+  const version = resolveAppVersion();
   const uiElementBlock = isNativeWindow
     ? ''
     : `  <key>LSUIElement</key>\n  <true/>\n`;
@@ -80,9 +82,9 @@ function buildMacInfoPlist(isNativeWindow: boolean): string {
   <key>CFBundleIdentifier</key>
   <string>com.deepviewer.app</string>
   <key>CFBundleVersion</key>
-  <string>0.1.0</string>
+  <string>${version}</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.1.0</string>
+  <string>${version}</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleExecutable</key>

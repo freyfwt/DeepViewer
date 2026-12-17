@@ -4,6 +4,7 @@ import WebKit
 struct LauncherConfig: Decodable {
     let nodePath: String
     let cliEntry: String
+    let webDistDir: String?
 }
 
 struct RuntimeInfo: Decodable {
@@ -148,6 +149,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     }
 
     private func loadConfig() -> LauncherConfig? {
+        // Priority 1: Self-contained bundle layout inside Contents/Resources/
+        if let resURL = Bundle.main.resourceURL {
+            let bundledNode = resURL.appendingPathComponent("runtime/bin/node").path
+            let bundledCli = resURL.appendingPathComponent("app/dist/index.js").path
+            let bundledWeb = resURL.appendingPathComponent("app/web-dist").path
+            let fm = FileManager.default
+            if fm.isExecutableFile(atPath: bundledNode) && fm.fileExists(atPath: bundledCli) {
+                let webDir = fm.fileExists(atPath: bundledWeb) ? bundledWeb : nil
+                return LauncherConfig(nodePath: bundledNode, cliEntry: bundledCli, webDistDir: webDir)
+            }
+        }
+        // Priority 2: Dev / source-installed config.json
         guard let url = Bundle.main.url(forResource: "config", withExtension: "json"),
               let data = try? Data(contentsOf: url) else {
             return nil
@@ -182,12 +195,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         guard let started = startedDate else { return true }
 
         let cliURL = URL(fileURLWithPath: cfg.cliEntry)
-        let serverAppURL = cliURL
+        let devServerAppURL = cliURL
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .appendingPathComponent("server/dist/app.js")
-        for fileURL in [cliURL, serverAppURL] {
+        let bundledServerAppURL = cliURL
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("node_modules/@deepviewer/server/dist/app.js")
+        var checkURLs = [cliURL, devServerAppURL, bundledServerAppURL]
+        if let exeURL = Bundle.main.executableURL {
+            checkURLs.append(exeURL)
+        }
+        for fileURL in checkURLs {
             if let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
                let mtime = attrs[.modificationDate] as? Date,
                mtime > started {
@@ -235,7 +256,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             guard let self = self else { return }
 
             guard let cfg = self.loadConfig() else {
-                self.showFatalError("Missing configuration file Contents/Resources/config.json. Please run pnpm install-app again.")
+                self.showFatalError("Missing bundled runtime or Contents/Resources/config.json. Please reinstall DeepViewer.")
                 return
             }
 
@@ -260,6 +281,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             let home = FileManager.default.homeDirectoryForCurrentUser.path
             let currentPath = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
             env["PATH"] = "\(nodeDir):/opt/homebrew/bin:/usr/local/bin:\(home)/.local/bin:\(currentPath)"
+            if let webDistDir = cfg.webDistDir {
+                env["DEEPVIEWER_WEB_DIST"] = webDistDir
+            }
             proc.environment = env
 
             let logURL = self.appSupportDir.appendingPathComponent("server.log")

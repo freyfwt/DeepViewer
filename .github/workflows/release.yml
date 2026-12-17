@@ -1,0 +1,119 @@
+name: Build & Release Bundles
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      create_draft_release:
+        description: 'Create a Draft GitHub Release from this manual run'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    name: Typecheck & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+
+  bundle:
+    name: Bundle (${{ matrix.label }})
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS arm64
+            os: macos-14
+            artifact: deepviewer-macos-arm64
+          - label: Windows x64
+            os: windows-latest
+            artifact: deepviewer-windows-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+      - run: pnpm install --frozen-lockfile
+      - name: Build self-contained bundle and run smoke test
+        run: node scripts/bundle-release.mjs
+      - name: Upload bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            release/*.tar.gz
+            release/*.zip
+            release/*.sha256
+          if-no-files-found: error
+
+  release:
+    name: Create Draft GitHub Release
+    needs: bundle
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.create_draft_release == true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download bundle artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-release
+          merge-multiple: true
+      - name: Assemble SHA256SUMS.txt
+        run: |
+          cd dist-release
+          cat *.sha256 > SHA256SUMS.txt
+          rm -f *.sha256
+          ls -lh
+          cat SHA256SUMS.txt
+      - name: Publish Draft Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$GITHUB_REF" != refs/tags/* ]]; then
+            PKG_VER="$(node -p "require('./package.json').version")"
+            TAG="v${PKG_VER}-draft-${GITHUB_RUN_NUMBER}"
+          fi
+          cat > release-notes.md <<'EOF'
+          ## Self-Contained Desktop Bundles (No Node.js / pnpm / Browser Required)
+
+          Only `git` is required on your machine.
+
+          ### macOS (Apple Silicon / arm64)
+          1. Download `deepviewer-*-macos-arm64.tar.gz` and extract it.
+          2. Open Terminal in the extracted folder and run:
+             ```bash
+             sh ./install.sh
+             ```
+          3. Launch **DeepViewer** from Applications, Launchpad, or Spotlight.
+
+          ### Windows (x64)
+          1. Download `deepviewer-*-windows-x64.zip` and extract all files.
+          2. Double-click `install.bat` (or run `powershell -ExecutionPolicy Bypass -File .\install.ps1`).
+          3. Launch **DeepViewer** from your Desktop or Start Menu.
+          EOF
+          gh release create "$TAG" dist-release/* \
+            --draft \
+            --title "DeepViewer $TAG" \
+            --notes-file release-notes.md

@@ -269,7 +269,7 @@ async function bundleWindows({ version, arch, nodeVersion, skipSmoke }) {
       '-ExecutionPolicy',
       'Bypass',
       '-Command',
-      `Compress-Archive -Path '${stageRoot}' -DestinationPath '${archivePath}' -CompressionLevel Optimal -Force`,
+      `Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory('${stageRoot}', '${archivePath}', [System.IO.Compression.CompressionLevel]::Optimal, $true)`,
     ],
     { stdio: 'inherit' },
   );

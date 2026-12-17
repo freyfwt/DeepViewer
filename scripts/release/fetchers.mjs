@@ -94,7 +94,7 @@ export async function fetchPortableNode({ platform, arch, nodeVersion, cacheDir,
           '-ExecutionPolicy',
           'Bypass',
           '-Command',
-          `Expand-Archive -Path '${info.cachePath}' -DestinationPath '${extractDir}' -Force`,
+          `Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('${info.cachePath}', '${extractDir}')`,
         ],
         { stdio: 'inherit' },
       );
@@ -144,7 +144,7 @@ export async function fetchWebView2Files({ cacheDir, destDir, arch = 'x64' }) {
         '-ExecutionPolicy',
         'Bypass',
         '-Command',
-        `Expand-Archive -Path '${cachePath}' -DestinationPath '${extractDir}' -Force`,
+        `Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('${cachePath}', '${extractDir}')`,
       ],
       { stdio: 'inherit' },
     );

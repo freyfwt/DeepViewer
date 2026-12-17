@@ -80,13 +80,11 @@ jobs:
         with:
           path: dist-release
           merge-multiple: true
-      - name: Assemble SHA256SUMS.txt
+      - name: Verify release assets
         run: |
           cd dist-release
-          cat *.sha256 > SHA256SUMS.txt
-          rm -f *.sha256
           ls -lh
-          cat SHA256SUMS.txt
+          cat *.sha256
       - name: Publish Draft Release
         env:
           GH_TOKEN: ${{ github.token }}

@@ -23,19 +23,39 @@ DeepViewer completely decouples **"helping you understand the code (private, per
 
 ---
 
-## Prerequisites
+## Quick Install (Recommended — No Node.js / pnpm / Browser Required)
 
-* **Node.js** `>= 20.11`
-* **pnpm** `>= 9.0` (if not installed, run `corepack enable` or `npm i -g pnpm`)
-* **git** `>= 2.30`
-* **Chrome** or **Microsoft Edge** recommended (for launching a chromeless standalone app window; falls back automatically to the system default browser if not installed)
-* *Optional*: `gh` (GitHub CLI, for one-click reuse of your existing login), `rg` (ripgrep, for faster cross-file code search; automatically falls back to `git grep` if unavailable)
+Self-contained desktop bundles ship with a portable Node.js runtime and a native desktop window (**macOS `WKWebView`** / **Windows `WebView2`**). Only **`git >= 2.30`** is required on your machine *(optional: `gh` CLI for one-click GitHub login reuse, `rg` for faster code search)*.
+
+Download the latest archive from **[GitHub Releases](https://github.com/freyfwt/DeepViewer/releases)**:
+
+### macOS (Apple Silicon / `arm64`)
+1. Download `deepviewer-v*-macos-arm64.tar.gz` and extract it (to any folder).
+2. Open **Terminal** and run `install.sh` inside the extracted folder:
+   ```bash
+   sh ./install.sh
+   ```
+   *(Tip: you can type `sh ` with a trailing space in Terminal, drag `install.sh` into the window, and press Enter.)*
+3. Launch **DeepViewer** from **Applications**, **Launchpad**, or **Spotlight** (native dark `WKWebView` window, Dock icon, `Cmd+Tab`, graceful `Cmd+Q` shutdown).
+
+### Windows (`x64`)
+1. Download `deepviewer-v*-windows-x64.zip` and extract all files (to any folder).
+2. Double-click `install.bat` (or run in PowerShell inside the extracted folder):
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\install.ps1
+   ```
+3. Double-click **DeepViewer** on your **Desktop** or **Start Menu** (native `WebView2` window, no flashing console window, no Chrome/Edge required).
+
+> **Upgrade, Cleanup & Uninstall**:
+> * **Safe to delete download**: Once installed (`/Applications/DeepViewer.app` on macOS, `%LOCALAPPDATA%\Programs\DeepViewer` on Windows), you can delete the downloaded archive and extracted folder.
+> * **Upgrade**: Download the new archive and re-run `install.sh` / `install.bat` — it gracefully stops any running instance and preserves all local databases, tokens, and settings.
+> * **Uninstall**: Run `sh ./uninstall.sh` (or drag `DeepViewer.app` to Trash) on macOS; run `uninstall.bat` or remove **DeepViewer** from Windows **Settings → Apps** on Windows.
 
 ---
 
-## Install Desktop App (One-Click Launch on macOS / Windows / Linux)
+## Install from Source (Linux / Intel Mac / Development)
 
-In just 3 steps, install **DeepViewer** as a native-icon desktop app on your machine (zero Electron bloat, no code-signing warnings):
+If you are on Linux, Intel Mac, or want to build from source, make sure you have **Node.js `>= 20.11`**, **pnpm `>= 9.0`**, and **git `>= 2.30`** installed:
 
 ```bash
 # 1. Clone the repository and enter the directory
@@ -49,20 +69,17 @@ pnpm install
 pnpm install-app
 ```
 
-Once installed, open DeepViewer as follows:
-
-| Platform | Install Location | Usage |
+| Platform | Install Location | Notes |
 | :--- | :--- | :--- |
-| **macOS** | `/Applications/DeepViewer.app` (falls back to `~/Applications/DeepViewer.app` if lacking permissions) | Automatically compiles an ultra-lightweight native `WKWebView` window (~150 KB) with system `swiftc` (falls back to Chrome `--app` if `swiftc` is unavailable); launch from Launchpad / Spotlight with a persistent Dock icon, `Cmd+Tab` switching, and graceful `Cmd+Q` shutdown |
-| **Windows** | `DeepViewer` shortcuts on **Desktop** and **Start Menu** | Double-click the icon to start silently and open a standalone window (no flashing cmd console) |
-| **Linux** | `~/.local/share/applications/deepviewer.desktop` and app icon | Search and click DeepViewer in your desktop application launcher |
+| **macOS** | `/Applications/DeepViewer.app` (or `~/Applications/DeepViewer.app`) | Compiles native `WKWebView` shell via `swiftc` (falls back to Chrome `--app`) |
+| **Windows** | **Desktop** & **Start Menu** shortcuts | Opens in standalone window silently |
+| **Linux** | `~/.local/share/applications/deepviewer.desktop` | Launches from your desktop app menu |
 
-> **Tips**:
-> * The background server runs in **singleton mode**: clicking the app icon again opens a window instantly instead of spawning duplicate servers.
-> * **Stop background server**: click **"Stop Background Service"** at the bottom of the left sidebar, or run `pnpm stop-app` in a terminal.
-> * **Update DeepViewer**: run `git pull && pnpm install && pnpm build` inside the project directory (no need to reinstall the app icon).
-> * **Uninstall desktop icon**: run `pnpm uninstall-app` (only removes shortcuts / app entry; your local database and settings are preserved).
-> * **Do not delete or move the project directory**: the desktop icon points to build artifacts inside this directory. If you move it, simply run `pnpm install-app` again.
+> **Source Mode Tips**:
+> * **Stop background server**: click **"Stop Background Service"** at the bottom of the left sidebar, or run `pnpm stop-app`.
+> * **Update**: run `git pull && pnpm install && pnpm build` inside the project directory.
+> * **Uninstall icon**: run `pnpm uninstall-app` (preserves local data). Keep the project directory in place while using the source-installed icon.
+> * **Build local self-contained bundle**: run `pnpm bundle:release` on macOS arm64 or Windows x64 to output an archive under `release/`.
 
 ---
 

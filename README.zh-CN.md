@@ -23,19 +23,39 @@ DeepViewer 把**“帮人读懂代码（私密、本地持久化）”**与**“
 
 ---
 
-## 环境要求
+## 快速安装（推荐 —— 无需 Node.js / pnpm / 第三方浏览器）
 
-* **Node.js** `>= 20.11`
-* **pnpm** `>= 9.0`（若未安装可运行 `corepack enable` 或 `npm i -g pnpm`）
-* **git** `>= 2.30`
-* 推荐安装 **Chrome** 或 **Microsoft Edge**（用于打开无地址栏独立应用窗口；若未安装将自动降级为系统默认浏览器）
-* *可选*：`gh`（GitHub CLI，用于一键复用登录态）、`rg`（ripgrep，加速跨文件代码搜索；未安装会自动降级 `git grep`）
+自包含交付包已内置便携版 Node.js 运行时与原生桌面窗口（**macOS 原生 `WKWebView`** / **Windows 原生 `WebView2`**，零 Electron 体积膨胀）。本机仅需 **`git >= 2.30`**（*可选*：`gh` 用于一键复用 GitHub 登录态，`rg` 用于加速跨文件代码搜索）。
+
+前往 **[GitHub Releases](https://github.com/freyfwt/DeepViewer/releases)** 下载对应平台的最新版本压缩包：
+
+### macOS（Apple Silicon / `arm64`）
+1. 下载 `deepviewer-v*-macos-arm64.tar.gz` 并解压（任意目录均可）。
+2. 打开「终端」，在解压目录内执行：
+   ```bash
+   sh ./install.sh
+   ```
+   *（小技巧：在终端任意路径输入 `sh ` 带一个空格，把 `install.sh` 拖进终端窗口按回车即可。）*
+3. 在 **应用程序 / 启动台 / Spotlight** 直接点击 **DeepViewer** 打开（原生暗色 `WKWebView` 窗口，扩展坞常驻图标，支持 `Cmd+Tab` 切换与 `Cmd+Q` 优雅停服）。
+
+### Windows（`x64`）
+1. 下载 `deepviewer-v*-windows-x64.zip` 并右键「全部解压缩」（任意目录均可）。
+2. 双击运行 `install.bat`（或在解压目录的 PowerShell 中执行）：
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\install.ps1
+   ```
+3. 双击 **桌面** 或 **开始菜单** 中的 **DeepViewer** 图标打开（原生 `WebView2` 独立窗口，无 cmd 黑框闪现，不依赖 Chrome/Edge）。
+
+> **升级、清理与卸载说明**：
+> * **装完即可删除下载包**：安装完成后程序已完整拷贝至 `/Applications/DeepViewer.app`（macOS）或 `%LOCALAPPDATA%\Programs\DeepViewer`（Windows），下载的压缩包和解压目录可直接删除。
+> * **升级版本**：下载新版压缩包重新执行 `install.sh` / `install.bat` 即可，脚本会自动优雅停服并覆盖更新，本地数据库、加密 Token 与设置全部保留。
+> * **卸载应用**：macOS 运行 `sh ./uninstall.sh`（或直接把 `DeepViewer.app` 拖入废纸篓）；Windows 运行 `uninstall.bat` 或在系统 **设置 → 应用** 中卸载（均默认保留本地数据）。
 
 ---
 
-## 安装桌面应用（点图标即开，支持 macOS / Windows / Linux）
+## 从源码安装（Linux / Intel Mac / 开发者）
 
-只需 3 步，即可在当前系统安装带专属图标的 **DeepViewer** 桌面应用（零 Electron 体积膨胀，无代码签名拦截）：
+如果你在 Linux、Intel Mac 平台，或希望从源码构建开发，请先确保本机已安装 **Node.js `>= 20.11`**、**pnpm `>= 9.0`** 和 **git `>= 2.30`**：
 
 ```bash
 # 1. 克隆仓库并进入目录
@@ -49,20 +69,17 @@ pnpm install
 pnpm install-app
 ```
 
-安装完成后，各平台打开方式如下：
-
-| 平台 | 安装位置 | 使用方式 |
+| 平台 | 安装位置 | 说明 |
 | :--- | :--- | :--- |
-| **macOS** | `/Applications/DeepViewer.app`（无权限时自动装入 `~/Applications/DeepViewer.app`） | 自动用系统自带 `swiftc` 编译超轻原生 `WKWebView` 窗口（约 150 KB；无 `swiftc` 自动降级 Chrome `--app`）；在启动台 / Spotlight 打开后扩展坞常驻 DeepViewer 图标，支持 `Cmd+Tab` 切换与 `Cmd+Q` 优雅停服 |
-| **Windows** | **桌面** 与 **开始菜单** 生成 `DeepViewer` 快捷方式 | 直接双击图标即可静默启动并打开独立窗口（不弹 cmd 黑框） |
-| **Linux** | `~/.local/share/applications/deepviewer.desktop` 与应用图标 | 在系统应用启动器搜索点击 DeepViewer 打开 |
+| **macOS** | `/Applications/DeepViewer.app`（或 `~/Applications/DeepViewer.app`） | 自动用系统 `swiftc` 编译原生 `WKWebView` 窗口（无 `swiftc` 降级 Chrome `--app`） |
+| **Windows** | **桌面** 与 **开始菜单** 快捷方式 | 静默启动并打开独立窗口 |
+| **Linux** | `~/.local/share/applications/deepviewer.desktop` | 在系统应用启动器中点击 DeepViewer 打开 |
 
-> **提示**：
-> * 后台服务采用**单例模式**：重复点击图标不会重复启动，而是直接秒开窗口。
+> **源码模式提示**：
 > * **退出后台服务**：在应用左侧边栏底部点击「**退出后台服务**」，或在终端运行 `pnpm stop-app`。
-> * **更新版本**：在项目目录执行 `git pull && pnpm install && pnpm build` 即可（无需重装图标）。
-> * **卸载桌面图标**：运行 `pnpm uninstall-app`（仅移除快捷方式/App 入口，不会删除你的本地数据库与设置）。
-> * **不要删除或移动当前项目目录**：桌面图标会指向此目录内的编译产物；如果移动了目录，重新执行一次 `pnpm install-app` 即可。
+> * **更新版本**：在项目目录执行 `git pull && pnpm install && pnpm build` 即可。
+> * **卸载桌面图标**：运行 `pnpm uninstall-app`（保留本地数据）；源码安装模式下请勿删除或移动项目目录。
+> * **本地构建自包含交付包**：在 macOS arm64 或 Windows x64 下运行 `pnpm bundle:release`，产物将输出至 `release/`。
 
 ---
 

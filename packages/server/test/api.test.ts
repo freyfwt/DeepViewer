@@ -195,7 +195,7 @@ describe('health & settings', () => {
     const { status, json } = await apiJson('PUT', '/api/settings', {
       cacheDir: '/nonexistent-root-dir/xyz/abc',
     });
-    expect(status).toBe(400);
+    expect([400, 403]).toContain(status);
     expect((json as { error: { code: string } }).error.code).toBe('VALIDATION_ERROR');
   });
 

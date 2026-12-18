@@ -147,6 +147,12 @@ export interface LlmRequestOptions {
   /** 仅无工具且非流式步骤时向支持的网关请求 JSON 输出约束（不兼容网关自动回退） */
   jsonMode?: boolean;
   stream?: boolean;
+  /** 单步流式总耗时上限（毫秒，默认回退 DEFAULT_STEP_TIMEOUT_MS） */
+  stepTimeoutMs?: number;
+  /** 单分片流式空闲超时（毫秒，默认回退 DEFAULT_STREAM_IDLE_TIMEOUT_MS） */
+  idleTimeoutMs?: number;
+  /** 纯思考阶段（尚无正文/工具调用）允许的最大字符数，超限触发 runaway_reasoning 早停（0 表示禁用） */
+  reasoningMaxChars?: number;
   onDelta?: (delta: string) => void;
   /** 流式收到思考增量时的回调（GLM/DeepSeek reasoning_content、Anthropic thinking、Responses reasoning） */
   onReasoningDelta?: (delta: string) => void;
@@ -172,6 +178,10 @@ export interface StructuredLoopOptions<T> {
   signal: AbortSignal;
   /** 本任务允许的最大工具调用轮次（默认回退 provider.maxToolSteps） */
   maxSteps?: number;
+  /** 中间工具步 max_tokens 封顶（避免大 maxTokens 放任中间步超长思考） */
+  toolStepMaxTokens?: number;
+  /** 最终无工具步 max_tokens 封顶 */
+  finalStepMaxTokens?: number;
   /** 最终无工具步是否启用 JSON Mode（默认 true） */
   jsonMode?: boolean;
   /** 进度事件展示前缀（如文件路径或批次号） */

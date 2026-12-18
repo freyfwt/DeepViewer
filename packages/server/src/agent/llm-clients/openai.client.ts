@@ -1,6 +1,6 @@
 import { AppError } from '../../errors.js';
 import type { LlmClient, LlmMessage, LlmRequestOptions, LlmStepResult, LlmToolCall } from '../types.js';
-import { fetchLlmWithRetry, iterateSseLines } from './http.js';
+import { fetchLlmWithRetry, iterateSseLines, ReasoningLoopGuard } from './http.js';
 
 interface OpenAiToolCall {
   id?: string;
@@ -169,7 +169,7 @@ export function createOpenAiClient(): LlmClient {
         );
       }
 
-      // 流式模式：带空闲/总耗时看门狗解析 SSE 分片，拼接 content / reasoning_content / tool_calls
+      // 流式模式：带空闲/总耗时/思考失控看门狗解析 SSE 分片，拼接 content / reasoning_content / tool_calls
       const contentType = res.headers.get('content-type') ?? '';
       const isJsonBody = contentType.includes('application/json');
       if (streaming && res.body && !isJsonBody) {
@@ -178,57 +178,66 @@ export function createOpenAiClient(): LlmClient {
         let finishReason: string | undefined;
         const toolAcc = new Map<number, { id: string; name: string; args: string }>();
         let usage: { inputTokens: number; outputTokens: number } | undefined;
-        for await (const line of iterateSseLines(res.body, { signal: opts.signal })) {
+        const reasoningGuard = new ReasoningLoopGuard(opts.reasoningMaxChars);
+        for await (const line of iterateSseLines(res.body, {
+          signal: opts.signal,
+          idleTimeoutMs: opts.idleTimeoutMs,
+          totalTimeoutMs: opts.stepTimeoutMs,
+        })) {
           const trimmed = line.trim();
           if (!trimmed.startsWith('data:')) continue;
           const payload = trimmed.slice(5).trim();
           if (payload === '[DONE]') continue;
-          try {
-            const parsed = JSON.parse(payload) as {
-              choices?: Array<{
-                finish_reason?: string | null;
-                delta?: {
-                  content?: string | null;
-                  reasoning_content?: string | null;
-                  tool_calls?: OpenAiToolCall[];
-                };
-              }>;
-              usage?: { prompt_tokens?: number; completion_tokens?: number };
-            };
-            const choice = parsed.choices?.[0];
-            if (choice?.finish_reason) finishReason = choice.finish_reason;
-            const delta = choice?.delta;
-            if (delta?.content) {
-              content += delta.content;
-              opts.onDelta?.(delta.content);
-              opts.onActivity?.(content.length + reasoningContent.length, 'content');
-            }
-            if (delta?.reasoning_content) {
-              reasoningContent += delta.reasoning_content;
-              opts.onReasoningDelta?.(delta.reasoning_content);
-              opts.onActivity?.(content.length + reasoningContent.length, 'reasoning');
-            }
-            if (delta?.tool_calls) {
-              mergeStreamedToolCalls(toolAcc, delta.tool_calls);
-              opts.onActivity?.(content.length + reasoningContent.length, 'content');
-            }
-            if (parsed.usage) {
-              usage = {
-                inputTokens: parsed.usage.prompt_tokens ?? 0,
-                outputTokens: parsed.usage.completion_tokens ?? 0,
+          let parsed: {
+            choices?: Array<{
+              finish_reason?: string | null;
+              delta?: {
+                content?: string | null;
+                reasoning_content?: string | null;
+                tool_calls?: OpenAiToolCall[];
               };
-            }
+            }>;
+            usage?: { prompt_tokens?: number; completion_tokens?: number };
+          };
+          try {
+            parsed = JSON.parse(payload);
           } catch {
             // 忽略无法解析的心跳/分片行
+            continue;
+          }
+          const choice = parsed.choices?.[0];
+          if (choice?.finish_reason) finishReason = choice.finish_reason;
+          const delta = choice?.delta;
+          if (delta?.content) {
+            content += delta.content;
+            opts.onDelta?.(delta.content);
+            opts.onActivity?.(content.length + reasoningContent.length, 'content');
+          }
+          if (delta?.reasoning_content) {
+            reasoningContent += delta.reasoning_content;
+            opts.onReasoningDelta?.(delta.reasoning_content);
+            opts.onActivity?.(content.length + reasoningContent.length, 'reasoning');
+            reasoningGuard.feed(delta.reasoning_content, content.length > 0 || toolAcc.size > 0);
+          }
+          if (delta?.tool_calls) {
+            mergeStreamedToolCalls(toolAcc, delta.tool_calls);
+            opts.onActivity?.(content.length + reasoningContent.length, 'content');
+          }
+          if (parsed.usage) {
+            usage = {
+              inputTokens: parsed.usage.prompt_tokens ?? 0,
+              outputTokens: parsed.usage.completion_tokens ?? 0,
+            };
           }
         }
         const toolCalls: LlmToolCall[] = [...toolAcc.entries()]
           .sort((a, b) => a[0] - b[0])
           .map(([, v], i) => ({ id: v.id || `call_${i}`, name: v.name, argumentsJson: v.args || '{}' }));
+        // 仅在正常结束（非 length 截断）时允许把 reasoning_content 兜底作正文，避免把 64k 未完思考塞进 JSON 解析/修复重试
         const finalContent =
           content.trim().length > 0
             ? content
-            : toolCalls.length === 0 && reasoningContent
+            : toolCalls.length === 0 && reasoningContent && finishReason !== 'length'
               ? reasoningContent
               : content;
         return {
@@ -248,19 +257,20 @@ export function createOpenAiClient(): LlmClient {
         name: tc.function?.name ?? '',
         argumentsJson: tc.function?.arguments ?? '{}',
       }));
-      // 兼容 GLM / DeepSeek / vLLM 等推理模型：若 parser 将最终 JSON 误归入 reasoning_content 导致 content 为空，则兜底取之
+      // 兼容 GLM / DeepSeek / vLLM 等推理模型：仅正常结束（非 length 截断）且 content 为空时兜底取 reasoning_content
       const rawContent = message?.content ?? '';
+      const nonStreamFinish = choice?.finish_reason ?? undefined;
       const content =
         rawContent.trim().length > 0
           ? rawContent
-          : toolCalls.length === 0 && message?.reasoning_content
+          : toolCalls.length === 0 && message?.reasoning_content && nonStreamFinish !== 'length'
             ? message.reasoning_content
             : rawContent;
       return {
         content,
         ...(message?.reasoning_content ? { reasoningContent: message.reasoning_content } : {}),
         toolCalls,
-        finishReason: choice?.finish_reason ?? undefined,
+        finishReason: nonStreamFinish,
         usage: json.usage
           ? {
               inputTokens: json.usage.prompt_tokens ?? 0,

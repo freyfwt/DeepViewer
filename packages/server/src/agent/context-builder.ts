@@ -12,6 +12,8 @@ export interface ExpandedContextOptions {
   contextRadius?: number;
   /** 单文件最大内联字符数 */
   maxChars?: number;
+  /** 大文件窗口预加载时跳过 Diff 已完整展示的 RIGHT 侧行，避免重复占用上下文预算 */
+  excludeDiffLines?: boolean;
 }
 
 function isBinaryBuffer(buf: Buffer): boolean {
@@ -102,11 +104,32 @@ export function buildExpandedFileContext(
     }
   }
 
+  const diffShownLines = new Set<number>();
+  if (opts.excludeDiffLines) {
+    for (const hunk of file.hunks) {
+      for (const line of hunk.lines) {
+        if (line.newLine !== null) diffShownLines.add(line.newLine);
+      }
+    }
+  }
+
   const out: string[] = [
-    `(File has ${totalLines} lines; preloaded header and ±${contextRadius} lines around changes)`,
+    opts.excludeDiffLines
+      ? `(File has ${totalLines} lines; preloaded header and ±${contextRadius} surrounding lines outside diff hunks)`
+      : `(File has ${totalLines} lines; preloaded header and ±${contextRadius} lines around changes)`,
   ];
   let used = out[0]!.length;
   let lastEnd = 0;
+
+  const pushLine = (lineStr: string): boolean => {
+    if (used + lineStr.length + 1 > maxChars) {
+      out.push(`... (context reached ${maxChars} char budget; use read_file for remaining lines) ...`);
+      return false;
+    }
+    out.push(lineStr);
+    used += lineStr.length + 1;
+    return true;
+  };
 
   for (const w of merged) {
     if (lastEnd > 0 && w.start > lastEnd + 1) {
@@ -115,15 +138,25 @@ export function buildExpandedFileContext(
       out.push(gap);
       used += gap.length + 1;
     }
+    let skippedStart = 0;
+    let skippedEnd = 0;
+    const flushSkipped = (): boolean => {
+      if (skippedStart <= 0) return true;
+      const range = skippedStart === skippedEnd ? `L${skippedStart}` : `L${skippedStart}-L${skippedEnd}`;
+      skippedStart = 0;
+      skippedEnd = 0;
+      return pushLine(`... (${range} already shown in diff above) ...`);
+    };
     for (let n = w.start; n <= w.end; n += 1) {
-      const lineStr = `L${n}: ${allLines[n - 1] ?? ''}`;
-      if (used + lineStr.length + 1 > maxChars) {
-        out.push(`... (context reached ${maxChars} char budget; use read_file for remaining lines) ...`);
-        return out.join('\n');
+      if (diffShownLines.has(n)) {
+        if (skippedStart === 0) skippedStart = n;
+        skippedEnd = n;
+        continue;
       }
-      out.push(lineStr);
-      used += lineStr.length + 1;
+      if (!flushSkipped()) return out.join('\n');
+      if (!pushLine(`L${n}: ${allLines[n - 1] ?? ''}`)) return out.join('\n');
     }
+    if (!flushSkipped()) return out.join('\n');
     lastEnd = w.end;
   }
 

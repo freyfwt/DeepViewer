@@ -497,7 +497,9 @@ describe('harness optimizations (parallel tools, dedup, context preloader, fallb
     );
     expect(toolMsgs.map((m) => m.toolCallId)).toEqual(['c1', 'c2', 'c3']);
     expect(toolMsgs[0]!.content).toBe('res:read_file');
-    expect(toolMsgs[2]!.content).toBe('res:read_file');
+    // 最后一条 tool 消息除包含复用的读文件结果外，还附带 Append-Only 收敛进度提示（不插入临时 user 轮次）
+    expect(toolMsgs[2]!.content.startsWith('res:read_file')).toBe(true);
+    expect(toolMsgs[2]!.content).toContain('1 tool round remaining');
   });
 
   it('respects maxSteps override and keeps jsonMode off by default for reasoning-model compatibility', async () => {
@@ -921,7 +923,7 @@ describe('harness optimizations (parallel tools, dedup, context preloader, fallb
   });
 
   it('preserves append-only prefix for KV-cache and echoes reasoning_content across tool turns', async () => {
-    const { buildStructuredStepMessages } = await import('../src/agent/builtin.provider.js');
+    const { buildStructuredStepMessages, appendToolRoundNudge } = await import('../src/agent/builtin.provider.js');
     const { createOpenAiClient } = await import('../src/agent/llm-clients/openai.client.js');
     const big = `${'A'.repeat(900)}${'M'.repeat(1200)}${'Z'.repeat(500)}`;
     const messages = [
@@ -945,21 +947,27 @@ describe('harness optimizations (parallel tools, dedup, context preloader, fallb
       maxToolSteps: 10,
       hasTools: true,
     });
-    // 严格 Append-Only：历史 tool 输出原样保留，不破坏 Prefix KV-Cache
+    // 严格 Append-Only：历史 tool 输出原样保留，且中间步不临时插删 role:'user' 破坏 KV-Cache
+    expect(stepMsgs).toHaveLength(8);
     expect(stepMsgs[3]!.content).toBe(big);
     expect(stepMsgs[5]!.content).toBe(big);
     expect(stepMsgs[7]!.content).toBe(big);
-    expect(stepMsgs[8]).toMatchObject({ role: 'user' });
-    expect(stepMsgs[8]!.content).toContain('completed 3/9 tool rounds (6 rounds remaining)');
+
+    // 进度提示通过 appendToolRoundNudge 持久化附在最后一条 tool 结果尾部（无额外 user 轮次）
+    const nudgedMid = appendToolRoundNudge([{ role: 'tool', content: 'res', toolCallId: 't3' }], {
+      usedToolRounds: 3,
+      maxToolRounds: 9,
+    });
+    expect(nudgedMid).toHaveLength(1);
+    expect(nudgedMid[0]!.role).toBe('tool');
+    expect(nudgedMid[0]!.content).toContain('completed 3/9 tool rounds (6 rounds remaining)');
 
     // 剩余最后 1 轮工具调用时给出更强的收尾提示
-    const penultimate = buildStructuredStepMessages(messages, {
-      step: 8,
-      maxToolSteps: 10,
-      hasTools: true,
+    const penultimate = appendToolRoundNudge([{ role: 'tool', content: 'res', toolCallId: 't8' }], {
+      usedToolRounds: 8,
+      maxToolRounds: 9,
     });
-    expect(penultimate[8]).toMatchObject({ role: 'user' });
-    expect(penultimate[8]!.content).toContain('1 tool round remaining');
+    expect(penultimate[0]!.content).toContain('1 tool round remaining');
 
     // 验证 OpenAI 客户端流式提取 reasoning_content 并在下一轮 assistant tool_calls 中原样回传
     const origFetch = globalThis.fetch;
@@ -1171,5 +1179,351 @@ describe('harness optimizations (parallel tools, dedup, context preloader, fallb
     expect(composed).toContain('## Language Policy (STRICT)');
     expect(composed).toContain('## Execution & Efficiency Policy');
     expect(composed).toContain('## Output Contract (STRICT)');
+  });
+
+  it('guards against runaway/repetitive reasoning and prevents length-truncated reasoning from leaking into content', async () => {
+    const { ReasoningLoopGuard, LlmStreamTimeoutError } = await import('../src/agent/llm-clients/http.js');
+    const { createOpenAiClient } = await import('../src/agent/llm-clients/openai.client.js');
+
+    // 1) 超过纯思考字符上限触发 runaway_reasoning（但已有正文产出时不触发）
+    const capGuard = new ReasoningLoopGuard(100);
+    capGuard.feed('x'.repeat(150), true); // hasPrimaryOutput=true -> allowed
+    expect(() => capGuard.feed('x'.repeat(100), false)).toThrow(LlmStreamTimeoutError);
+
+    // 2) 连续 3 次重复长句段触发 runaway_reasoning
+    const repGuard = new ReasoningLoopGuard(50_000);
+    const unit = 'Let me re-verify the covariance matrix positive definiteness condition step by step. ';
+    let caughtRep: unknown;
+    try {
+      for (let i = 0; i < 30; i += 1) {
+        repGuard.feed(unit, false);
+      }
+    } catch (err) {
+      caughtRep = err;
+    }
+    expect(caughtRep).toBeInstanceOf(LlmStreamTimeoutError);
+    expect((caughtRep as InstanceType<typeof LlmStreamTimeoutError>).reason).toBe('runaway_reasoning');
+
+    // 3) OpenAI 流式返回 finish_reason='length' 且 content 为空时，不把未完思考塞入 content
+    const origFetch = globalThis.fetch;
+    const sseTruncated = [
+      'data: {"choices":[{"delta":{"reasoning_content":"half thinking {"}}]}\n\n',
+      'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n',
+      'data: [DONE]\n\n',
+    ].join('');
+    globalThis.fetch = (async () =>
+      new Response(sseTruncated, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      })) as typeof fetch;
+    try {
+      const client = createOpenAiClient();
+      const res = await client.complete({
+        baseUrl: 'http://fake.local/v1',
+        apiKey: 'k',
+        model: 'glm-5.3-flash',
+        messages: [{ role: 'user', content: 'hi' }],
+        temperature: 0.2,
+        maxTokens: 65536,
+        stream: true,
+        signal,
+      });
+      expect(res.finishReason).toBe('length');
+      expect(res.content).toBe('');
+      expect(res.reasoningContent).toContain('half thinking');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('caps per-step maxTokens, salvages timeout/runaway/truncated-tool steps cleanly, and attaches failure trace', async () => {
+    const { LlmStreamTimeoutError } = await import('../src/agent/llm-clients/http.js');
+    const {
+      DEFAULT_TOOL_STEP_MAX_TOKENS,
+      DEFAULT_SALVAGE_MAX_TOKENS,
+      extractErrorReviewTrace,
+    } = await import('../src/agent/builtin.provider.js');
+    const highTokenProvider = { ...providerConfig, maxTokens: 65_536 };
+
+    // 1) 中间工具步封顶 16384，第 2 轮触发 runaway_reasoning 后走 1 次干净收口兜底成功
+    const seenCalls: Array<{ maxTokens: number; tools?: unknown[]; messages: unknown[] }> = [];
+    let turn = 0;
+    const salvageClient = {
+      async complete(opts: {
+        maxTokens: number;
+        tools?: unknown[];
+        messages: unknown[];
+        onReasoningDelta?: (d: string) => void;
+      }) {
+        seenCalls.push({ maxTokens: opts.maxTokens, tools: opts.tools, messages: opts.messages });
+        turn += 1;
+        if (turn === 1) {
+          return {
+            content: '',
+            toolCalls: [{ id: 'tc1', name: 'read_file', argumentsJson: '{"path":"src/a.ts"}' }],
+          };
+        }
+        if (turn === 2) {
+          opts.onReasoningDelta?.('looping reasoning...');
+          throw new LlmStreamTimeoutError('runaway reasoning', 'runaway_reasoning');
+        }
+        return { content: '{"ok":true}', toolCalls: [] };
+      },
+    };
+    const salvaged = await runStructuredAgentLoop({
+      client: salvageClient,
+      provider: highTokenProvider,
+      systemPrompt: 'sys',
+      userPrompt: 'u',
+      tools: [{ name: 'read_file', description: '', parameters: {} }],
+      executeTool: async () => 'def f(): pass',
+      schema: z.object({ ok: z.boolean() }),
+      signal,
+    });
+    expect(salvaged.data).toEqual({ ok: true });
+    expect(seenCalls[0]!.maxTokens).toBe(DEFAULT_TOOL_STEP_MAX_TOKENS);
+    expect(seenCalls[2]!.tools).toEqual([]);
+    expect(seenCalls[2]!.maxTokens).toBe(DEFAULT_SALVAGE_MAX_TOKENS);
+    // 兜底请求保留第 1 轮工具结果，且不回塞失控思考原文
+    expect(
+      (seenCalls[2]!.messages as Array<{ role: string; content: string }>).some(
+        (m) => m.role === 'tool' && m.content === 'def f(): pass',
+      ),
+    ).toBe(true);
+    expect(
+      (seenCalls[2]!.messages as Array<{ content: string }>).some((m) => m.content.includes('looping reasoning')),
+    ).toBe(false);
+
+    // 2) tool_calls 在 finishReason='length' 截断时不执行残缺工具，直接走干净收口
+    let toolExecuted = 0;
+    let lenTurn = 0;
+    const lenToolClient = {
+      async complete() {
+        lenTurn += 1;
+        if (lenTurn === 1) {
+          return {
+            content: '',
+            reasoningContent: 'x'.repeat(5000),
+            finishReason: 'length',
+            toolCalls: [{ id: 'tc_bad', name: 'read_file', argumentsJson: '{"path":"cut' }],
+          };
+        }
+        return { content: '{"ok":true}', toolCalls: [] };
+      },
+    };
+    const lenRes = await runStructuredAgentLoop({
+      client: lenToolClient,
+      provider: highTokenProvider,
+      systemPrompt: 'sys',
+      userPrompt: 'u',
+      tools: [{ name: 'read_file', description: '', parameters: {} }],
+      executeTool: async () => {
+        toolExecuted += 1;
+        return '';
+      },
+      schema: z.object({ ok: z.boolean() }),
+      signal,
+    });
+    expect(lenRes.data).toEqual({ ok: true });
+    expect(toolExecuted).toBe(0);
+
+    // 3) 兜底也失败时，异常对象携带诊断 reviewTrace
+    let failTurn = 0;
+    const failClient = {
+      async complete(opts: { onReasoningDelta?: (d: string) => void }) {
+        failTurn += 1;
+        if (failTurn === 1) {
+          return {
+            content: '',
+            toolCalls: [{ id: 'tc1', name: 'read_file', argumentsJson: '{"path":"src/a.ts"}' }],
+          };
+        }
+        opts.onReasoningDelta?.('still stuck in verification');
+        throw new LlmStreamTimeoutError('600s limit', 'total');
+      },
+    };
+    let caughtFail: unknown;
+    try {
+      await runStructuredAgentLoop({
+        client: failClient,
+        provider: highTokenProvider,
+        systemPrompt: 'sys',
+        userPrompt: 'u',
+        tools: [{ name: 'read_file', description: '', parameters: {} }],
+        executeTool: async () => 'ok',
+        schema: z.object({ ok: z.boolean() }),
+        signal,
+      });
+    } catch (err) {
+      caughtFail = err;
+    }
+    const trace = extractErrorReviewTrace(caughtFail);
+    expect(trace).not.toBeNull();
+    expect(trace!.steps).toBe(2);
+    expect(trace!.toolCalls).toEqual(['Read src/a.ts']);
+    expect(trace!.thinkingPreview).toContain('still stuck in verification');
+  });
+
+  it('deduplicates diff lines in expanded context, reports read_file continuation hints, and isolates failed review batches', async () => {
+    const { buildExpandedFileContext } = await import('../src/agent/context-builder.js');
+    const { runPrReviewTask } = await import('../src/agent/tasks/pr-review.task.js');
+
+    // 1) excludeDiffLines 跳过已在 Diff 展示的行，只保留周边上下文与紧凑占位
+    const dedup = buildExpandedFileContext(
+      wtDir,
+      {
+        path: 'src/auth.ts',
+        status: 'modified',
+        additions: 3,
+        deletions: 0,
+        isBinary: false,
+        isIgnored: false,
+        isNonBusiness: false,
+        fileBlobSha: null,
+        fileHunkHash: 'h_dedup',
+        hunks: [
+          {
+            header: '@@ -120,3 +120,3 @@',
+            oldStart: 120,
+            oldCount: 3,
+            newStart: 120,
+            newCount: 3,
+            lines: [
+              { type: 'add', content: 'line 120', oldLine: null, newLine: 120 },
+              { type: 'add', content: 'line 121', oldLine: null, newLine: 121 },
+              { type: 'add', content: 'line 122', oldLine: null, newLine: 122 },
+            ],
+          },
+        ],
+        legalLeftLines: [],
+        legalRightLines: [120, 121, 122],
+      },
+      { excludeDiffLines: true, contextRadius: 5, maxChars: 6_000 },
+    );
+    expect(dedup).toContain('L119: line 119');
+    expect(dedup).toContain('L120-L122 already shown in diff above');
+    expect(dedup).not.toContain('L120: line 120');
+    expect(dedup).toContain('L123: line 123');
+
+    // 2) read_file 超过 300 行时附带明确的 continue with startLine 提示
+    const bigFile = path.join(wtDir, 'src', 'huge.ts');
+    fs.writeFileSync(bigFile, Array.from({ length: 420 }, (_, i) => `const v${i + 1} = ${i + 1};`).join('\n'));
+    const executor = tools.createToolExecutor(ctx);
+    const clamped = await executor.execute(
+      'read_file',
+      JSON.stringify({ path: 'src/huge.ts', startLine: 1, endLine: 400 }),
+      signal,
+    );
+    expect(clamped).toContain('clamped to 300 lines (shown 1-300 of 420); continue with startLine=301');
+
+    // 3) 并发批次错误隔离：Batch 1 成功、Batch 2 失败时各自独立产出 batchCompleted / batchFailed
+    const bigLine = 'x'.repeat(280);
+    const makeBigDiffFile = (p: string) => ({
+      path: p,
+      status: 'modified' as const,
+      additions: 100,
+      deletions: 0,
+      isBinary: false,
+      isIgnored: false,
+      isNonBusiness: false,
+      fileBlobSha: null,
+      fileHunkHash: `hash_${p}`,
+      hunks: [
+        {
+          header: '@@ -1,1 +1,100 @@',
+          oldStart: 1,
+          oldCount: 1,
+          newStart: 1,
+          newCount: 100,
+          lines: Array.from({ length: 100 }, (_, i) => ({
+            type: 'add' as const,
+            content: `${bigLine}_${i}`,
+            oldLine: null,
+            newLine: i + 1,
+          })),
+        },
+      ],
+      legalLeftLines: [],
+      legalRightLines: Array.from({ length: 100 }, (_, i) => i + 1),
+    });
+
+    const f1 = makeBigDiffFile('src/helper.ts');
+    const f2 = makeBigDiffFile('src/auth.ts');
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const bodyStr = String(init?.body ?? '');
+      if (bodyStr.includes('### FILE: src/auth.ts')) {
+        return new Response('{"error":"upstream failed"}', { status: 500 });
+      }
+      const okSse = [
+        'data: {"choices":[{"delta":{"content":"{\\"comments\\":[]}"}}]}\n\n',
+        'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n',
+        'data: [DONE]\n\n',
+      ].join('');
+      return new Response(okSse, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+    }) as typeof fetch;
+
+    const emitted: Array<Record<string, unknown>> = [];
+    try {
+      await runPrReviewTask(
+        providerConfig,
+        {
+          kind: 'pr_review',
+          ctx: {
+            prMeta: {
+              id: 'pr1',
+              repoId: 'r1',
+              prNumber: 1,
+              title: 'test',
+              body: '',
+              state: 'open',
+              isDraft: false,
+              author: 'a',
+              authorAvatarUrl: null,
+              headRef: 'feat',
+              baseRef: 'main',
+              headSha,
+              baseSha: headSha,
+              worktreeHeadSha: headSha,
+              commitsCount: 1,
+              changedFilesCount: 2,
+              additions: 200,
+              deletions: 0,
+              url: 'https://example.com',
+              createdAt: '',
+              updatedAt: '',
+              owner: 'o',
+              repo: 'r',
+            },
+            worktreeDir: wtDir,
+            bareDir,
+            baseSha: headSha,
+            mergeBaseSha: headSha,
+            headSha,
+            diffFiles: [f1, f2],
+          },
+          targetFiles: [f1, f2],
+          remoteComments: [],
+          customPrompt: 'Review carefully.',
+        },
+        signal,
+        (ev) => {
+          emitted.push(ev as unknown as Record<string, unknown>);
+        },
+      );
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    const resultPayloads = emitted
+      .filter((e) => e['type'] === 'result')
+      .map((e) => e['payload'] as Record<string, unknown>);
+    const completed = resultPayloads.find((p) => p['batchCompleted']);
+    const failed = resultPayloads.find((p) => p['batchFailed']);
+    expect(completed).toBeDefined();
+    expect((completed!['batchCompleted'] as { filePaths: string[] }).filePaths).toEqual(['src/helper.ts']);
+    expect(failed).toBeDefined();
+    expect((failed!['batchFailed'] as { filePaths: string[] }).filePaths).toEqual(['src/auth.ts']);
+    expect((failed!['batchFailed'] as { trace?: unknown }).trace).toBeDefined();
   });
 });

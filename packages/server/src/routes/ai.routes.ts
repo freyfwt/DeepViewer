@@ -26,6 +26,7 @@ import { syncPrWorktree, computeMergeBase } from '../services/pr-sync.service.js
 import { parseGitDiff } from '../git/diff-parser.js';
 import { requireCacheDir, getBareRepoDir, getWorktreeDir } from '../git/cache-manager.js';
 import { getAgentProvider } from '../agent/registry.js';
+import { extractErrorReviewTrace } from '../agent/builtin.provider.js';
 import { sortFilesByReadingOrder } from '../agent/context-builder.js';
 import { chunkNonBusinessFiles } from '../agent/tasks/file-explain.task.js';
 import { githubProvider } from '../host/provider-instance.js';
@@ -624,9 +625,11 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
       },
       signal,
     );
-    // 边消费边按批实时落库并推送 review_comment 与 file_review（中途取消也不丢失已完成批次）
+    // 边消费边按批实时落库并推送 review_comment 与 file_review（中途取消或单批失败均不丢失已完成批次）
     const usage: { inputTokens?: number; outputTokens?: number } = {};
     let emittedComments = 0;
+    let failedFilesCount = 0;
+    let firstBatchErrorMsg = '';
     try {
       for await (const event of events) {
         if (event.type === 'result') {
@@ -635,6 +638,11 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
             batchCompleted?: {
               filePaths: string[];
               countsByFile: Record<string, number>;
+              trace?: import('@deepviewer/shared').FileReviewTrace;
+            };
+            batchFailed?: {
+              filePaths: string[];
+              errorMessage: string;
               trace?: import('@deepviewer/shared').FileReviewTrace;
             };
           };
@@ -656,6 +664,26 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
                 trace: payload.batchCompleted.trace ?? null,
               });
               await emit({ type: 'file_review', taskId, review: completedRow });
+            }
+          } else if (payload.batchFailed) {
+            if (!firstBatchErrorMsg) firstBatchErrorMsg = payload.batchFailed.errorMessage;
+            for (const fp of payload.batchFailed.filePaths) {
+              const targetFile = remainingRunning.get(fp) ?? pendingTargets.find((f) => f.path === fp);
+              remainingRunning.delete(fp);
+              if (!targetFile) continue;
+              failedFilesCount += 1;
+              const failedRow = upsertFileReview({
+                prId: loaded.prRow.id,
+                headSha: loaded.prRow.headSha,
+                filePath: targetFile.path,
+                fileBlobSha: targetFile.fileBlobSha,
+                fileHunkHash: targetFile.fileHunkHash,
+                status: 'failed',
+                model: providerConfig.model,
+                errorMessage: payload.batchFailed.errorMessage.slice(0, 300),
+                trace: payload.batchFailed.trace ?? null,
+              });
+              await emit({ type: 'file_review', taskId, review: failedRow });
             }
           } else if (payload.candidate) {
             const candidate = payload.candidate;
@@ -707,6 +735,7 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
       }
     } catch (err) {
       const errMsg = (err as Error)?.message ?? 'Review failed';
+      const errTrace = extractErrorReviewTrace(err);
       for (const [fp, file] of remainingRunning.entries()) {
         if (signal.aborted) {
           deleteFileReview(loaded.prRow.id, loaded.prRow.headSha, fp);
@@ -720,11 +749,23 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
             status: 'failed',
             model: providerConfig.model,
             errorMessage: errMsg.slice(0, 300),
+            trace: errTrace,
           });
           await emit({ type: 'file_review', taskId, review: failedRow });
         }
       }
       throw err;
+    }
+
+    if (failedFilesCount > 0) {
+      const succeededCount = Math.max(0, pendingTargets.length - failedFilesCount);
+      throw new AppError(
+        502,
+        'REVIEW_PARTIAL_FAILED',
+        isZh
+          ? `${failedFilesCount}/${pendingTargets.length} 个文件检视失败（其余 ${succeededCount} 个已完成并保留）：${firstBatchErrorMsg}`
+          : `${failedFilesCount}/${pendingTargets.length} file(s) failed review (${succeededCount} succeeded and saved): ${firstBatchErrorMsg}`,
+      );
     }
 
     const skipSuffix =

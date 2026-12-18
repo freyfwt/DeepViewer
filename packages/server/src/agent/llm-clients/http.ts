@@ -5,18 +5,94 @@ const RETRYABLE_STATUS = new Set([429, 502, 503, 504]);
 export const DEFAULT_HEADERS_TIMEOUT_MS = 120_000;
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 120_000;
 export const DEFAULT_STEP_TIMEOUT_MS = 600_000;
+export const SALVAGE_STEP_TIMEOUT_MS = 180_000;
+/** 单步纯思考阶段（尚无正文或工具调用）的软字符上限，防止长思维链空耗满 600s */
+export const DEFAULT_REASONING_SOFT_MAX_CHARS = 36_000;
 
-export type LlmStreamTimeoutReason = 'idle' | 'total' | 'stream_error';
+export type LlmStreamTimeoutReason = 'idle' | 'total' | 'stream_error' | 'runaway_reasoning';
 
-/** 流式空闲/总耗时/读取中断超时错误：仅静默空闲断连与流读取中断可自动重连，单轮总耗时超限不重复空转 */
+/** 流式空闲/总耗时/读取中断/思考失控错误：仅静默空闲断连与流读取中断可原样重连，总超时与思考失控走降级收口 */
 export class LlmStreamTimeoutError extends AppError {
   readonly reason: LlmStreamTimeoutReason;
   readonly retryable: boolean;
   constructor(message: string, reason: LlmStreamTimeoutReason = 'idle') {
     super(504, 'LLM_STREAM_TIMEOUT', message);
     this.reason = reason;
-    this.retryable = reason !== 'total';
+    this.retryable = reason === 'idle' || reason === 'stream_error';
   }
+}
+
+/**
+ * 流式思考失控守卫（仅在尚无正文 content 与 tool_calls 时生效）：
+ * 1. 检测滑动窗口内的连续复读 / 高频重复句段；
+ * 2. 限制单步纯思考软上限，避免推理模型持续吐思考 token 耗满 600s。
+ */
+export class ReasoningLoopGuard {
+  private readonly maxChars: number;
+  private totalChars = 0;
+  private tail = '';
+  private lastCheckAt = 0;
+
+  constructor(maxChars = DEFAULT_REASONING_SOFT_MAX_CHARS) {
+    this.maxChars = maxChars;
+  }
+
+  feed(delta: string, hasPrimaryOutput: boolean): void {
+    if (!delta) return;
+    this.totalChars += delta.length;
+    if (hasPrimaryOutput) return;
+
+    if (this.maxChars > 0 && this.totalChars >= this.maxChars) {
+      throw new LlmStreamTimeoutError(
+        `LLM reasoning exceeded ${this.maxChars} chars without producing output (runaway reasoning guard)`,
+        'runaway_reasoning',
+      );
+    }
+
+    this.tail = `${this.tail}${delta}`.slice(-3_200);
+    if (this.totalChars < 1_600 || this.totalChars - this.lastCheckAt < 400) return;
+    this.lastCheckAt = this.totalChars;
+
+    if (hasReasoningRepetition(this.tail)) {
+      throw new LlmStreamTimeoutError(
+        `LLM reasoning entered a repetitive loop after ${this.totalChars} chars (runaway reasoning guard)`,
+        'runaway_reasoning',
+      );
+    }
+  }
+}
+
+/** 检测尾部思考文本是否存在明显的连续复读或高频句段循环 */
+export function hasReasoningRepetition(rawTail: string): boolean {
+  const norm = rawTail.replace(/\s+/g, ' ').trim();
+  if (norm.length < 360) return false;
+
+  // 1) 末尾连续 3 次精确重复（单元长度 48..320 字符）
+  const maxUnit = Math.min(320, Math.floor(norm.length / 3));
+  for (let len = 48; len <= maxUnit; len += 4) {
+    const unit = norm.slice(-len);
+    if (norm.endsWith(unit.repeat(3))) return true;
+  }
+
+  // 2) 高频重复句段：抽取末尾附近的 80 字符探针，在最近 2400 字符中非重叠出现 >= 4 次
+  const window = norm.slice(-2_400);
+  if (window.length >= 600) {
+    const probeLen = 80;
+    for (const offset of [20, 120, 220]) {
+      const start = window.length - offset - probeLen;
+      if (start < 0) continue;
+      const probe = window.slice(start, start + probeLen).trim();
+      if (probe.length < 60) continue;
+      let hits = 0;
+      let pos = 0;
+      while ((pos = window.indexOf(probe, pos)) !== -1) {
+        hits += 1;
+        if (hits >= 4) return true;
+        pos += probe.length;
+      }
+    }
+  }
+  return false;
 }
 const RETRYABLE_CODES = new Set([
   'ECONNRESET',

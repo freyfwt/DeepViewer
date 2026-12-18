@@ -75,18 +75,34 @@ export function createToolExecutor(ctx: ToolContext): ToolExecutor {
     if (isBinaryFile(absPath)) throw new Error(`Binary file skipped: ${relPath}`);
 
     const allLines = fs.readFileSync(absPath, 'utf8').split('\n');
+    const totalLines = allLines.length;
     const startLine = Math.max(1, Number(args['startLine'] ?? 1) || 1);
     const requestedEnd = Number(args['endLine'] ?? startLine + 199);
-    const endLine = Math.min(
-      allLines.length,
-      Math.max(startLine, requestedEnd || startLine + 199),
-      startLine + 299,
-    );
+    const desiredEnd = Math.min(totalLines, Math.max(startLine, requestedEnd || startLine + 199));
+    const endLine = Math.min(desiredEnd, startLine + 299);
     const out: string[] = [];
+    let chars = 0;
+    let lastShownLine = startLine - 1;
+    let charTruncated = false;
     for (let n = startLine; n <= endLine; n += 1) {
-      out.push(`L${n}: ${allLines[n - 1] ?? ''}`);
+      const lineText = `L${n}: ${allLines[n - 1] ?? ''}`;
+      const nextChars = chars + (out.length > 0 ? 1 : 0) + lineText.length;
+      if (out.length > 0 && nextChars > MAX_TOOL_OUTPUT) {
+        charTruncated = true;
+        break;
+      }
+      out.push(lineText);
+      chars = nextChars;
+      lastShownLine = n;
+    }
+    if (charTruncated) {
+      state.lastSummary = `Read ${relPath} (lines ${startLine}-${lastShownLine})`;
+      return `${out.join('\n')}\n[truncated at line ${lastShownLine}/${totalLines}: output exceeded ${MAX_TOOL_OUTPUT} chars; continue with startLine=${lastShownLine + 1}]`;
     }
     state.lastSummary = `Read ${relPath} (lines ${startLine}-${endLine})`;
+    if (endLine < desiredEnd) {
+      return `${out.join('\n')}\n[clamped to 300 lines (shown ${startLine}-${endLine} of ${totalLines}); continue with startLine=${endLine + 1}]`;
+    }
     return truncate(out.join('\n'));
   }
 

@@ -166,7 +166,7 @@ export function FileCardsColumn({
     viewFilter !== 'selected';
 
   const showReviewTrace =
-    fileReview?.status === 'completed' &&
+    (fileReview?.status === 'completed' || fileReview?.status === 'failed') &&
     Boolean(fileReview.trace) &&
     viewFilter !== 'explanations' &&
     viewFilter !== 'selected';

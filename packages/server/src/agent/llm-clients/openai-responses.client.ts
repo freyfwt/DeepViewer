@@ -1,7 +1,7 @@
 import { AppError } from '../../errors.js';
 import type { LlmClient, LlmMessage, LlmRequestOptions, LlmStepResult, LlmToolCall } from '../types.js';
 import { parseMaxTokensCeiling } from './openai.client.js';
-import { fetchLlmWithRetry, iterateSseLines } from './http.js';
+import { fetchLlmWithRetry, iterateSseLines, ReasoningLoopGuard } from './http.js';
 
 interface ResponsesOutputItem {
   type?: string;
@@ -13,6 +13,7 @@ interface ResponsesOutputItem {
 }
 
 interface ResponsesApiResponse {
+  status?: string;
   output?: ResponsesOutputItem[];
   output_text?: string;
   usage?: { input_tokens?: number; output_tokens?: number };
@@ -200,11 +201,18 @@ export function createOpenAiResponsesClient(): LlmClient {
       }
 
       let content = '';
+      let reasoningChars = 0;
+      let finishReason: string | undefined;
       const toolAcc = new Map<string, { id: string; name: string; args: string }>();
       let usage: { inputTokens: number; outputTokens: number } | undefined;
       let completedBody: ResponsesApiResponse | null = null;
+      const reasoningGuard = new ReasoningLoopGuard(opts.reasoningMaxChars);
 
-      for await (const line of iterateSseLines(res.body, { signal: opts.signal })) {
+      for await (const line of iterateSseLines(res.body, {
+        signal: opts.signal,
+        idleTimeoutMs: opts.idleTimeoutMs,
+        totalTimeoutMs: opts.stepTimeoutMs,
+      })) {
         const trimmed = line.trim();
         if (!trimmed.startsWith('data:')) continue;
         const payload = trimmed.slice(5).trim();
@@ -219,12 +227,16 @@ export function createOpenAiResponsesClient(): LlmClient {
         if (type === 'response.output_text.delta' && typeof parsed['delta'] === 'string') {
           content += parsed['delta'];
           opts.onDelta?.(parsed['delta']);
-          opts.onActivity?.(content.length, 'content');
+          opts.onActivity?.(content.length + reasoningChars, 'content');
         } else if (type === 'response.reasoning_summary_text.delta' || type === 'response.reasoning_text.delta') {
           if (typeof parsed['delta'] === 'string' && parsed['delta']) {
+            reasoningChars += parsed['delta'].length;
             opts.onReasoningDelta?.(parsed['delta']);
+            opts.onActivity?.(content.length + reasoningChars, 'reasoning');
+            reasoningGuard.feed(parsed['delta'], content.length > 0 || toolAcc.size > 0);
+          } else {
+            opts.onActivity?.(content.length + reasoningChars, 'reasoning');
           }
-          opts.onActivity?.(content.length, 'reasoning');
         } else if (type === 'response.output_item.added') {
           const item = parsed['item'] as ResponsesOutputItem | undefined;
           if (item?.type === 'function_call') {
@@ -239,7 +251,7 @@ export function createOpenAiResponsesClient(): LlmClient {
           const key = String(parsed['item_id'] ?? parsed['output_index'] ?? '');
           const acc = toolAcc.get(key);
           if (acc) acc.args += parsed['delta'];
-          opts.onActivity?.(content.length, 'content');
+          opts.onActivity?.(content.length + reasoningChars, 'content');
         } else if (type === 'response.function_call_arguments.done' && typeof parsed['arguments'] === 'string') {
           const key = String(parsed['item_id'] ?? parsed['output_index'] ?? '');
           const acc = toolAcc.get(key);
@@ -254,8 +266,11 @@ export function createOpenAiResponsesClient(): LlmClient {
               args: item.arguments || '{}',
             });
           }
-        } else if (type === 'response.completed' && parsed['response']) {
+        } else if ((type === 'response.completed' || type === 'response.incomplete') && parsed['response']) {
           completedBody = parsed['response'] as ResponsesApiResponse;
+          if (type === 'response.incomplete' || completedBody.status === 'incomplete') {
+            finishReason = 'length';
+          }
           if (completedBody.usage) {
             usage = {
               inputTokens: completedBody.usage.input_tokens ?? 0,
@@ -279,11 +294,11 @@ export function createOpenAiResponsesClient(): LlmClient {
         name: v.name,
         argumentsJson: v.args || '{}',
       }));
-      if (completedBody && (!content && toolCalls.length === 0)) {
+      if (completedBody && !content && toolCalls.length === 0 && finishReason !== 'length') {
         const fallback = fromResponsesBody(completedBody);
-        return { ...fallback, usage: usage ?? fallback.usage };
+        return { ...fallback, finishReason, usage: usage ?? fallback.usage };
       }
-      return { content, toolCalls, usage };
+      return { content, toolCalls, finishReason, usage };
     },
   };
 }

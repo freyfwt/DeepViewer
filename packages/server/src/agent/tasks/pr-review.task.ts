@@ -2,7 +2,11 @@ import pLimit from 'p-limit';
 import { nanoid } from 'nanoid';
 import type { DiffFile } from '@deepviewer/shared';
 import type { AgentInternalEvent, AgentTaskInput, ResolvedProviderConfig } from '../types.js';
-import { runStructuredAgentLoop, createLlmClientFor } from '../builtin.provider.js';
+import {
+  runStructuredAgentLoop,
+  createLlmClientFor,
+  extractErrorReviewTrace,
+} from '../builtin.provider.js';
 import { createToolExecutor, describeLegalLines } from '../tools.js';
 import { buildExpandedFileContext, buildRepoTreeSummary } from '../context-builder.js';
 import { PrReviewOutputSchema } from '../registry.js';
@@ -63,14 +67,19 @@ function renderBatchDiff(files: DiffFile[]): string {
 function renderBatchContext(worktreeDir: string, files: DiffFile[]): string {
   const parts: string[] = [];
   let used = 0;
-  for (const file of files) {
+  for (let i = 0; i < files.length; i += 1) {
+    const file = files[i]!;
     if (used >= BATCH_CONTEXT_BUDGET) break;
-    const remain = Math.min(6_000, BATCH_CONTEXT_BUDGET - used);
+    const filesLeft = files.length - i;
+    const fairShare = Math.floor((BATCH_CONTEXT_BUDGET - used) / filesLeft);
+    const perFileCap = files.length === 1 ? BATCH_CONTEXT_BUDGET : Math.max(6_000, fairShare);
+    const remain = Math.min(perFileCap, BATCH_CONTEXT_BUDGET - used);
     if (remain < 600) break;
     const snippet = buildExpandedFileContext(worktreeDir, file, {
       maxFullLines: 180,
-      contextRadius: 15,
+      contextRadius: files.length === 1 ? 30 : 18,
       maxChars: remain,
+      excludeDiffLines: true,
     });
     if (!snippet) continue;
     const block = `### CONTEXT: ${file.path}\n${snippet}`;
@@ -150,7 +159,8 @@ Strict line number rule: startLine/endLine must fall strictly within the legal l
   });
 
   const limit = pLimit(REVIEW_BATCH_CONCURRENCY);
-  await Promise.all(
+  const batchErrors: Error[] = [];
+  await Promise.allSettled(
     batches.map((batch, batchIndex) =>
       limit(async () => {
         if (signal.aborted) return;
@@ -188,34 +198,64 @@ ${legalLinesHint}
 ${remoteCommentText}`;
 
         const batchFilePaths = batch.map((f) => f.path);
-        const result = await runStructuredAgentLoop({
-          client: createLlmClientFor(providerConfig.protocol),
-          provider: providerConfig,
-          systemPrompt: system,
-          userPrompt: user,
-          tools: scopedTools,
-          maxSteps,
-          taskLabel:
-            totalBatches > 1
-              ? isZh
-                ? `批次 ${batchIndex + 1}/${totalBatches}`
-                : `Batch ${batchIndex + 1}/${totalBatches}`
-              : batch[0]!.path.split('/').pop(),
-          filePaths: batchFilePaths,
-          uiLang,
-          executeTool: (name, argsJson, sig) => executor.execute(name, argsJson, sig),
-          schema: PrReviewOutputSchema,
-          signal,
-          onEvent: async (event) => {
-            if (
-              event.type === 'tool_call' ||
-              event.type === 'progress' ||
-              event.type === 'reasoning_delta'
-            ) {
-              await emit(event);
-            }
-          },
-        });
+        let result;
+        try {
+          result = await runStructuredAgentLoop({
+            client: createLlmClientFor(providerConfig.protocol),
+            provider: providerConfig,
+            systemPrompt: system,
+            userPrompt: user,
+            tools: scopedTools,
+            maxSteps,
+            taskLabel:
+              totalBatches > 1
+                ? isZh
+                  ? `批次 ${batchIndex + 1}/${totalBatches}`
+                  : `Batch ${batchIndex + 1}/${totalBatches}`
+                : batch[0]!.path.split('/').pop(),
+            filePaths: batchFilePaths,
+            uiLang,
+            executeTool: (name, argsJson, sig) => executor.execute(name, argsJson, sig),
+            schema: PrReviewOutputSchema,
+            signal,
+            onEvent: async (event) => {
+              if (
+                event.type === 'tool_call' ||
+                event.type === 'progress' ||
+                event.type === 'reasoning_delta'
+              ) {
+                await emit(event);
+              }
+            },
+          });
+        } catch (err) {
+          if (signal.aborted) return;
+          const errorObj = err instanceof Error ? err : new Error(String(err));
+          batchErrors.push(errorObj);
+          const failureTrace = extractErrorReviewTrace(errorObj);
+          await emit({
+            type: 'result',
+            payload: {
+              batchFailed: {
+                filePaths: batchFilePaths,
+                errorMessage: errorObj.message,
+                ...(failureTrace ? { trace: failureTrace } : {}),
+              },
+            },
+          });
+          completedBatches += 1;
+          await emit({
+            type: 'progress',
+            stage: 'review',
+            current: completedBatches,
+            total: totalBatches,
+            message: isZh
+              ? `第 ${batchIndex + 1}/${totalBatches} 批检视失败（${errorObj.message.slice(0, 120)}），其余批次不受影响`
+              : `Batch ${batchIndex + 1}/${totalBatches} failed (${errorObj.message.slice(0, 120)}); other batches unaffected`,
+            filePaths: batchFilePaths,
+          });
+          return;
+        }
 
         const countsByFile: Record<string, number> = {};
         for (const f of batch) countsByFile[f.path] = 0;
@@ -277,4 +317,7 @@ ${remoteCommentText}`;
       }),
     ),
   );
+  if (!signal.aborted && batchErrors.length > 0 && batchErrors.length === totalBatches) {
+    throw batchErrors[0];
+  }
 }

@@ -208,3 +208,118 @@ export function sortFilesByReadingOrder(
     return a.path.localeCompare(b.path);
   });
 }
+
+/** 估算单文件 Diff 渲染字符数（用于分批与大文件按需拉取判定） */
+export function estimateFileDiffChars(
+  file: Pick<DiffFile, 'path' | 'hunks'>,
+): number {
+  let size = file.path.length + 24;
+  for (const hunk of file.hunks) {
+    size += hunk.header.length + 16;
+    for (const line of hunk.lines) size += line.content.length + 12;
+  }
+  return size;
+}
+
+/** 从 hunk header 提取函数/类签名上下文摘要（零磁盘 IO） */
+export function extractHunkSymbols(file: Pick<DiffFile, 'hunks'>, maxSymbols = 5): string[] {
+  const symbols: string[] = [];
+  for (const h of file.hunks) {
+    const m = h.header.match(/@@[^@]+@@\s*(.+)$/);
+    const sym = m?.[1]?.trim();
+    if (sym && !symbols.includes(sym)) {
+      symbols.push(sym.slice(0, 72));
+      if (symbols.length >= maxSymbols) break;
+    }
+  }
+  return symbols;
+}
+
+/** 生成单文件紧凑 Diff Stat 摘要行（供全局 Triage 与 Focused 模式使用） */
+export function buildFileDiffStatLine(file: DiffFile): string {
+  const symbols = extractHunkSymbols(file, 4);
+  const symText = symbols.length > 0 ? ` | ctx: ${symbols.join('; ')}` : '';
+  const renameText = file.oldPath && file.oldPath !== file.path ? ` (from ${file.oldPath})` : '';
+  const tag = file.isNonBusiness ? ' [non-business]' : '';
+  return `- ${file.path}${renameText} [${file.status}] +${file.additions}/-${file.deletions} (${file.hunks.length} hunks)${tag}${symText}`;
+}
+
+/** 生成大文件的 Hunk 索引目录（便于模型通过 read_diff_hunks 按需精准拉取） */
+export function buildFileHunkDirectory(file: DiffFile): string {
+  const lines: string[] = [
+    `### FILE: ${file.path} (LARGE DIFF — HUNK INDEX: [${file.status}] +${file.additions}/-${file.deletions}, ${file.hunks.length} hunks)`,
+  ];
+  file.hunks.forEach((hunk, idx) => {
+    const hunkIdx = hunk.index ?? idx;
+    let adds = 0;
+    let dels = 0;
+    for (const l of hunk.lines) {
+      if (l.type === 'add') adds += 1;
+      else if (l.type === 'delete') dels += 1;
+    }
+    lines.push(`- hunk #${hunkIdx}: ${hunk.header} (+${adds}/-${dels})`);
+  });
+  return lines.join('\n');
+}
+
+const REPO_GUIDELINE_CANDIDATES = ['REVIEW.md', '.github/REVIEW.md', 'AGENTS.md', 'CLAUDE.md'];
+const REVIEW_SECTION_RE = /(review|guideline|rule|convention|pitfall|security|code style|checklist|pr )/i;
+
+/**
+ * 自动加载仓库内的审阅/工程规范文档（REVIEW.md / AGENTS.md / CLAUDE.md）：
+ * - 按 REVIEW.md -> .github/REVIEW.md -> AGENTS.md -> CLAUDE.md 优先级探测；
+ * - 若文档超过 maxChars，优先截取标题命中审阅/规范关键词的章节，否则截取头部并标注截断。
+ */
+export function loadRepoReviewGuidelines(
+  worktreeDir: string,
+  maxChars = 4_000,
+): { filePath: string; content: string } | null {
+  for (const rel of REPO_GUIDELINE_CANDIDATES) {
+    let abs: string;
+    try {
+      abs = assertSafeWorktreePath(worktreeDir, rel);
+    } catch {
+      continue;
+    }
+    if (!fs.existsSync(abs)) continue;
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(abs);
+    } catch {
+      continue;
+    }
+    if (!stat.isFile() || stat.size === 0 || stat.size > 256_000) continue;
+    let raw: string;
+    try {
+      raw = fs.readFileSync(abs, 'utf8').trim();
+    } catch {
+      continue;
+    }
+    if (!raw) continue;
+    if (raw.length <= maxChars) {
+      return { filePath: rel, content: raw };
+    }
+    const sections = raw.split(/(?=^#{1,3}\s+)/m);
+    const matched = sections.filter((sec) => {
+      const firstLine = sec.split('\n', 1)[0] ?? '';
+      return REVIEW_SECTION_RE.test(firstLine);
+    });
+    if (matched.length > 0) {
+      const combined = matched.join('\n\n').trim();
+      if (combined.length >= 200) {
+        return {
+          filePath: rel,
+          content:
+            combined.length <= maxChars
+              ? combined
+              : `${combined.slice(0, maxChars)}\n... (truncated at ${maxChars} chars)`,
+        };
+      }
+    }
+    return {
+      filePath: rel,
+      content: `${raw.slice(0, maxChars)}\n... (truncated at ${maxChars} chars)`,
+    };
+  }
+  return null;
+}

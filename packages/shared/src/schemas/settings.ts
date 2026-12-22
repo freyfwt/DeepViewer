@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+export const ReviewModeSchema = z.enum(['smart', 'focused', 'thorough']);
+export type ReviewMode = z.infer<typeof ReviewModeSchema>;
+
 export const UiLangSchema = z.enum(['en', 'zh']);
 export type UiLang = z.infer<typeof UiLangSchema>;
 
@@ -46,6 +49,9 @@ export const AppSettingsSchema = z.object({
   defaultSummaryLang: SummaryLangSchema.default('en'),
   defaultExplainProviderId: z.string().nullable().default(null),
   defaultReviewProviderId: z.string().nullable().default(null),
+  defaultReviewMode: ReviewModeSchema.default('smart'),
+  reviewConcurrency: z.number().int().min(1).max(10).default(5),
+  enableRepoGuidelines: z.boolean().default(true),
   ignorePatterns: z.array(z.string()), // minimatch glob patterns
   nonBusinessPatterns: z.array(z.string()), // Glob patterns for non-business files (tests/docs/config)
   prompts: PromptsConfigSchema,

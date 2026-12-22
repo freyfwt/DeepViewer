@@ -112,6 +112,20 @@ export function formatToolCallSummary(name: string, argsJson: string, uiLang: Ui
     const p = str('path') || '.';
     return isZh ? `查看目录 ${p}` : `List dir ${p}`;
   }
+  if (name === 'get_pr_diff_stat') {
+    const p = str('pathPrefix');
+    if (isZh) return p ? `查看变更统计（${p}）` : '查看全仓 PR 变更统计';
+    return p ? `PR diff stat (${p})` : 'PR diff stat';
+  }
+  if (name === 'read_diff_hunks') {
+    const p = str('path');
+    const indices = Array.isArray(args['hunkIndices'])
+      ? (args['hunkIndices'] as unknown[]).filter((n) => typeof n === 'number').slice(0, 6)
+      : [];
+    const suffix = indices.length > 0 ? ` #${indices.join(',')}` : '';
+    if (isZh) return p ? `拉取 Diff ${p}${suffix}` : `拉取 Diff ${previewArgs(argsJson)}`;
+    return p ? `Read diff ${p}${suffix}` : `Read diff ${previewArgs(argsJson)}`;
+  }
   return `${name} ${previewArgs(argsJson)}`;
 }
 
@@ -153,6 +167,10 @@ async function executeToolCallsParallel(
         pending = executeTool(call.name, call.argumentsJson, signal).catch(
           (err) => `Tool error: ${(err as Error).message}`,
         );
+        if (cache.size >= MAX_SHARED_TOOL_CACHE_ENTRIES) {
+          const firstKey = cache.keys().next().value;
+          if (firstKey !== undefined) cache.delete(firstKey);
+        }
         cache.set(key, pending);
       }
       const content = await pending;
@@ -165,7 +183,8 @@ async function executeToolCallsParallel(
 export const DEFAULT_TOOL_STEP_MAX_TOKENS = 16_384;
 export const DEFAULT_FINAL_STEP_MAX_TOKENS = 24_576;
 export const DEFAULT_SALVAGE_MAX_TOKENS = 16_384;
-const SALVAGE_REASONING_MAX_CHARS = 20_000;
+export const DEFAULT_SALVAGE_REASONING_MAX_CHARS = 20_000;
+export const MAX_SHARED_TOOL_CACHE_ENTRIES = 300;
 
 export interface ErrorWithReviewTrace extends Error {
   reviewTrace?: FileReviewTrace;
@@ -271,7 +290,16 @@ export async function runStructuredAgentLoop<T>(
   const maxToolSteps = hasTools ? Math.max(1, opts.maxSteps ?? provider.maxToolSteps) : 1;
   // 仅在显式要求时启用 json_object（GLM/DeepSeek/vLLM 等推理模型开启 response_format 易出现 content 为空或截断）
   const allowJsonMode = opts.jsonMode === true;
-  const toolCache = new Map<string, Promise<string>>();
+  const toolCache = opts.sharedToolCache ?? new Map<string, Promise<string>>();
+  // 仅当 Provider 显式配置了 reasoningEffort 时才向网关透传（避免未知参数导致 400）
+  const effectiveReasoningEffort = provider.reasoningEffort
+    ? (opts.reasoningEffort ?? provider.reasoningEffort)
+    : undefined;
+  const effectiveSalvageReasoningEffort = provider.reasoningEffort
+    ? (opts.salvageReasoningEffort ?? 'low')
+    : undefined;
+  const effectiveSalvageReasoningMaxChars = opts.salvageReasoningMaxChars ?? DEFAULT_SALVAGE_REASONING_MAX_CHARS;
+  const effectiveSalvageTimeoutMs = opts.salvageTimeoutMs ?? SALVAGE_STEP_TIMEOUT_MS;
   const startedAt = Date.now();
   const labelPrefix = opts.taskLabel ? `${opts.taskLabel} · ` : '';
   const recordedToolCalls: string[] = [];
@@ -402,8 +430,9 @@ export async function runStructuredAgentLoop<T>(
         stream: true,
         temperature: provider.temperature,
         maxTokens: Math.min(provider.maxTokens, DEFAULT_SALVAGE_MAX_TOKENS),
-        stepTimeoutMs: SALVAGE_STEP_TIMEOUT_MS,
-        reasoningMaxChars: SALVAGE_REASONING_MAX_CHARS,
+        stepTimeoutMs: effectiveSalvageTimeoutMs,
+        reasoningMaxChars: effectiveSalvageReasoningMaxChars,
+        reasoningEffort: effectiveSalvageReasoningEffort,
         extraHeaders: provider.extraHeaders,
         signal,
         onReasoningDelta: cb.onReasoningDelta,
@@ -460,6 +489,9 @@ export async function runStructuredAgentLoop<T>(
         stream: true,
         temperature: provider.temperature,
         maxTokens: stepMaxTokens,
+        stepTimeoutMs: opts.stepTimeoutMs,
+        reasoningMaxChars: opts.reasoningMaxChars,
+        reasoningEffort: effectiveReasoningEffort,
         extraHeaders: provider.extraHeaders,
         signal,
         onReasoningDelta: cb.onReasoningDelta,
@@ -625,8 +657,9 @@ export async function runStructuredAgentLoop<T>(
           stream: true,
           temperature: provider.temperature,
           maxTokens: Math.min(provider.maxTokens, DEFAULT_SALVAGE_MAX_TOKENS),
-          stepTimeoutMs: SALVAGE_STEP_TIMEOUT_MS,
-          reasoningMaxChars: SALVAGE_REASONING_MAX_CHARS,
+          stepTimeoutMs: effectiveSalvageTimeoutMs,
+          reasoningMaxChars: effectiveSalvageReasoningMaxChars,
+          reasoningEffort: effectiveSalvageReasoningEffort,
           extraHeaders: provider.extraHeaders,
           signal,
           onReasoningDelta: repairCb.onReasoningDelta,

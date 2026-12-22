@@ -10,6 +10,9 @@ export type AgentProviderKind = z.infer<typeof AgentProviderKindSchema>;
 export const LlmProtocolSchema = z.enum(['openai', 'openai_responses', 'anthropic']);
 export type LlmProtocol = z.infer<typeof LlmProtocolSchema>;
 
+export const ReasoningEffortSchema = z.enum(['low', 'medium', 'high']);
+export type ReasoningEffort = z.infer<typeof ReasoningEffortSchema>;
+
 export const DEFAULT_MAX_TOKENS = 65_536;
 export const MAX_ALLOWED_TOKENS = 1_048_576;
 
@@ -24,6 +27,7 @@ export const AgentProviderConfigSchema = z.object({
   temperature: z.number().min(0).max(2).default(0.2),
   maxToolSteps: z.number().int().min(1).max(60).default(25),
   maxTokens: z.number().int().min(512).max(MAX_ALLOWED_TOKENS).default(DEFAULT_MAX_TOKENS),
+  reasoningEffort: ReasoningEffortSchema.nullable().default(null),
   extraHeaders: z.record(z.string()).default({}),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -40,6 +44,7 @@ export const UpsertProviderInputSchema = z.object({
   temperature: z.number().min(0).max(2).default(0.2),
   maxToolSteps: z.number().int().min(1).max(60).default(25),
   maxTokens: z.number().int().min(512).max(MAX_ALLOWED_TOKENS).default(DEFAULT_MAX_TOKENS),
+  reasoningEffort: ReasoningEffortSchema.nullable().optional(),
   extraHeaders: z.record(z.string()).default({}),
 });
 export type UpsertProviderInput = z.infer<typeof UpsertProviderInputSchema>;

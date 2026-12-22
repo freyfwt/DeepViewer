@@ -1,8 +1,8 @@
 import { Hono } from 'hono';
 import pLimit from 'p-limit';
 import { z } from 'zod';
-import { SummaryLangSchema } from '@deepviewer/shared';
-import type { DiffFile, ExplanationBlock, FileExplanation, SseEvent } from '@deepviewer/shared';
+import { ReviewModeSchema, SummaryLangSchema } from '@deepviewer/shared';
+import type { DiffFile, ExplanationBlock, FileExplanation, ReviewTier, SseEvent } from '@deepviewer/shared';
 import { getSettings } from '../db/repositories/settings.repo.js';
 import { listProviders, resolveProviderWithKey } from '../db/repositories/providers.repo.js';
 import { getRepo } from '../db/repositories/repos.repo.js';
@@ -510,6 +510,7 @@ function markFailed(
 const reviewBodySchema = z.object({
   filePaths: z.array(z.string()).optional(),
   providerId: z.string().optional(),
+  mode: ReviewModeSchema.optional(),
   clearPreviousAi: z.boolean().optional(),
   force: z.boolean().optional(),
 });
@@ -519,7 +520,7 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
   const prNumber = Number(c.req.param('prNumber'));
   const parsed = reviewBodySchema.safeParse(await c.req.json().catch(() => ({})));
   if (!parsed.success) throw validationError('Invalid request parameters', parsed.error.issues);
-  const { filePaths, providerId, clearPreviousAi, force } = parsed.data;
+  const { filePaths, providerId, mode, clearPreviousAi, force } = parsed.data;
 
   return runSseTask(
     c,
@@ -527,6 +528,7 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
     async ({ signal, emit, taskId }) => {
     const settings = getSettings();
     const isZh = settings.uiLang === 'zh';
+    const effectiveMode = mode ?? settings.defaultReviewMode ?? 'smart';
     const loaded = loadPr(repoId, prNumber);
     const providerConfig = resolveProvider(providerId, settings.defaultReviewProviderId);
 
@@ -568,14 +570,18 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
       getCachedReadingOrder(loaded.prRow.id, loaded.prRow.headSha),
     );
 
-    // 非强制且非指定单文件重跑时：跳过已检视完成的干净/已检文件，真正实现增量跳过
+    // 非强制且非指定单文件重跑时：跳过已检视完成的文件；thorough 模式下不跳过之前被分诊 skip 的文件
     const shouldSkipCompleted = !force && !clearPreviousAi && !explicitSubset;
     const pendingTargets: DiffFile[] = [];
     let skippedCount = 0;
     for (const file of targets) {
       if (shouldSkipCompleted) {
         const existing = getFileReview(loaded.prRow.id, loaded.prRow.headSha, file.path);
-        if (existing && existing.status === 'completed') {
+        const alreadyDone =
+          existing &&
+          (existing.status === 'completed' ||
+            (existing.status === 'skipped' && effectiveMode !== 'thorough'));
+        if (alreadyDone) {
           skippedCount += 1;
           await emit({ type: 'file_review', taskId, review: existing });
           continue;
@@ -614,6 +620,15 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
       await emit({ type: 'file_review', taskId, review: runningRow });
     }
 
+    const cachedSummary =
+      getSummary(loaded.prRow.id, settings.defaultSummaryLang, loaded.prRow.headSha) ??
+      getSummary(
+        loaded.prRow.id,
+        settings.defaultSummaryLang === 'zh' ? 'en' : 'zh',
+        loaded.prRow.headSha,
+      ) ??
+      null;
+
     const events = agent.runTask(
       providerConfig,
       {
@@ -622,6 +637,11 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
         targetFiles: pendingTargets,
         remoteComments,
         customPrompt: settings.prompts.reviewPrompt,
+        mode: effectiveMode,
+        explicitSubset,
+        reviewConcurrency: settings.reviewConcurrency,
+        enableRepoGuidelines: settings.enableRepoGuidelines,
+        cachedSummary,
       },
       signal,
     );
@@ -629,6 +649,7 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
     const usage: { inputTokens?: number; outputTokens?: number } = {};
     let emittedComments = 0;
     let failedFilesCount = 0;
+    let triageSkippedCount = 0;
     let firstBatchErrorMsg = '';
     try {
       for await (const event of events) {
@@ -638,11 +659,19 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
             batchCompleted?: {
               filePaths: string[];
               countsByFile: Record<string, number>;
+              tier?: ReviewTier;
+              reasonsByFile?: Record<string, string>;
               trace?: import('@deepviewer/shared').FileReviewTrace;
+            };
+            batchSkipped?: {
+              filePaths: string[];
+              tier?: ReviewTier;
+              reasonsByFile?: Record<string, string>;
             };
             batchFailed?: {
               filePaths: string[];
               errorMessage: string;
+              tier?: ReviewTier;
               trace?: import('@deepviewer/shared').FileReviewTrace;
             };
           };
@@ -662,8 +691,32 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
                 model: providerConfig.model,
                 errorMessage: null,
                 trace: payload.batchCompleted.trace ?? null,
+                tier: payload.batchCompleted.tier ?? 'deep',
+                triageReason: payload.batchCompleted.reasonsByFile?.[fp] ?? null,
               });
               await emit({ type: 'file_review', taskId, review: completedRow });
+            }
+          } else if (payload.batchSkipped) {
+            for (const fp of payload.batchSkipped.filePaths) {
+              const targetFile = remainingRunning.get(fp) ?? pendingTargets.find((f) => f.path === fp);
+              remainingRunning.delete(fp);
+              if (!targetFile) continue;
+              triageSkippedCount += 1;
+              const skippedRow = upsertFileReview({
+                prId: loaded.prRow.id,
+                headSha: loaded.prRow.headSha,
+                filePath: targetFile.path,
+                fileBlobSha: targetFile.fileBlobSha,
+                fileHunkHash: targetFile.fileHunkHash,
+                status: 'skipped',
+                commentCount: 0,
+                model: providerConfig.model,
+                errorMessage: null,
+                trace: null,
+                tier: payload.batchSkipped.tier ?? 'skip',
+                triageReason: payload.batchSkipped.reasonsByFile?.[fp] ?? null,
+              });
+              await emit({ type: 'file_review', taskId, review: skippedRow });
             }
           } else if (payload.batchFailed) {
             if (!firstBatchErrorMsg) firstBatchErrorMsg = payload.batchFailed.errorMessage;
@@ -682,6 +735,7 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
                 model: providerConfig.model,
                 errorMessage: payload.batchFailed.errorMessage.slice(0, 300),
                 trace: payload.batchFailed.trace ?? null,
+                tier: payload.batchFailed.tier ?? 'deep',
               });
               await emit({ type: 'file_review', taskId, review: failedRow });
             }
@@ -768,20 +822,23 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
       );
     }
 
-    const skipSuffix =
-      skippedCount > 0
-        ? isZh
-          ? `（跳过已检视 ${skippedCount} 个）`
-          : ` (${skippedCount} already reviewed, skipped)`
-        : '';
+    const reviewedCount = Math.max(0, pendingTargets.length - triageSkippedCount);
+    const skipParts: string[] = [];
+    if (triageSkippedCount > 0) {
+      skipParts.push(isZh ? `低风险跳过 ${triageSkippedCount} 个` : `${triageSkippedCount} low-risk skipped`);
+    }
+    if (skippedCount > 0) {
+      skipParts.push(isZh ? `已缓存跳过 ${skippedCount} 个` : `${skippedCount} cached skipped`);
+    }
+    const skipSuffix = skipParts.length > 0 ? (isZh ? `（${skipParts.join('，')}）` : ` (${skipParts.join(', ')})`) : '';
     const reviewSummary =
       emittedComments === 0
         ? isZh
-          ? `已审查 ${pendingTargets.length} 个文件${skipSuffix}，未发现确凿问题`
-          : `Reviewed ${pendingTargets.length} file(s)${skipSuffix}; no confirmed issues found`
+          ? `已审查 ${reviewedCount} 个文件${skipSuffix}，未发现确凿问题`
+          : `Reviewed ${reviewedCount} file(s)${skipSuffix}; no confirmed issues found`
         : isZh
-          ? `已审查 ${pendingTargets.length} 个文件${skipSuffix}，共检出 ${emittedComments} 条意见`
-          : `Reviewed ${pendingTargets.length} file(s)${skipSuffix}; found ${emittedComments} comment(s)`;
+          ? `已审查 ${reviewedCount} 个文件${skipSuffix}，共检出 ${emittedComments} 条意见`
+          : `Reviewed ${reviewedCount} file(s)${skipSuffix}; found ${emittedComments} comment(s)`;
     return { stats: usage, summary: reviewSummary };
     },
     { scopeKey: `${repoId}:${prNumber}`, detachOnDisconnect: true },

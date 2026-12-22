@@ -52,6 +52,10 @@ export interface ToolContext {
   worktreeDir: string;
   bareDir: string;
   mergeBaseSha: string;
+  /** 可选 PR Diff 列表（供 get_pr_diff_stat / read_diff_hunks 按需拉取） */
+  diffFiles?: DiffFile[];
+  /** 可选回调：记录 Agent 实际深度审阅过的文件路径（用于 focused 聚焦模式统计覆盖范围） */
+  onInspectFile?: (filePath: string) => void;
 }
 
 export interface ToolExecutor {
@@ -65,6 +69,7 @@ export interface ToolExecutor {
 
 export function createToolExecutor(ctx: ToolContext): ToolExecutor {
   const state: { lastSummary: string | null } = { lastSummary: null };
+  const diffFileMap = new Map<string, DiffFile>((ctx.diffFiles ?? []).map((f) => [f.path, f]));
 
   async function readFileTool(args: Record<string, unknown>): Promise<string> {
     const relPath = String(args['path'] ?? '');
@@ -73,6 +78,7 @@ export function createToolExecutor(ctx: ToolContext): ToolExecutor {
     if (!fs.existsSync(absPath)) throw new Error(`File not found: ${relPath}`);
     if (!fs.statSync(absPath).isFile()) throw new Error(`Not a file: ${relPath}`);
     if (isBinaryFile(absPath)) throw new Error(`Binary file skipped: ${relPath}`);
+    if (diffFileMap.has(relPath)) ctx.onInspectFile?.(relPath);
 
     const allLines = fs.readFileSync(absPath, 'utf8').split('\n');
     const totalLines = allLines.length;
@@ -273,6 +279,101 @@ export function createToolExecutor(ctx: ToolContext): ToolExecutor {
     return truncate(out.join('\n'));
   }
 
+  async function getPrDiffStatTool(args: Record<string, unknown>): Promise<string> {
+    const files = ctx.diffFiles ?? [];
+    if (files.length === 0) return '(No PR diff files available)';
+    const pathPrefix = typeof args['pathPrefix'] === 'string' ? args['pathPrefix'].trim().replace(/^\.\//, '') : '';
+    const includeNonBusiness = args['includeNonBusiness'] !== false;
+    const filtered = files.filter((f) => {
+      if (f.isIgnored || f.isBinary) return false;
+      if (!includeNonBusiness && f.isNonBusiness) return false;
+      if (pathPrefix && !f.path.startsWith(pathPrefix)) return false;
+      return true;
+    });
+    if (filtered.length === 0) return 'No matching changed files.';
+    const lines = filtered.map((f) => {
+      const symbols: string[] = [];
+      for (const h of f.hunks) {
+        const m = h.header.match(/@@[^@]+@@\s*(.+)$/);
+        const sym = m?.[1]?.trim();
+        if (sym && !symbols.includes(sym) && symbols.length < 4) symbols.push(sym.slice(0, 60));
+      }
+      const symText = symbols.length > 0 ? ` | ctx: ${symbols.join('; ')}` : '';
+      return `- ${f.path} [${f.status}] +${f.additions}/-${f.deletions} (${f.hunks.length} hunks)${f.isNonBusiness ? ' [non-business]' : ''}${symText}`;
+    });
+    state.lastSummary = pathPrefix
+      ? `PR diff stat "${pathPrefix}" (${filtered.length} files)`
+      : `PR diff stat (${filtered.length} files)`;
+    return truncate(lines.join('\n'));
+  }
+
+  async function readDiffHunksTool(args: Record<string, unknown>): Promise<string> {
+    const relPath = String(args['path'] ?? '').trim();
+    if (!relPath) throw new Error('read_diff_hunks requires path');
+    assertSafeWorktreePath(ctx.worktreeDir, relPath);
+    const file = diffFileMap.get(relPath);
+    if (!file) throw new Error(`File not in PR diff: ${relPath}`);
+    if (file.hunks.length === 0) return `(No text hunks in ${relPath})`;
+
+    ctx.onInspectFile?.(relPath);
+
+    const rawIndices = Array.isArray(args['hunkIndices'])
+      ? (args['hunkIndices'] as unknown[])
+          .map((n) => Number(n))
+          .filter((n) => Number.isInteger(n) && n >= 0 && n < file.hunks.length)
+      : null;
+    const startLine = typeof args['startLine'] === 'number' && Number.isFinite(args['startLine']) ? args['startLine'] : null;
+    const endLine = typeof args['endLine'] === 'number' && Number.isFinite(args['endLine']) ? args['endLine'] : null;
+
+    let selected = rawIndices && rawIndices.length > 0
+      ? file.hunks.filter((_, idx) => rawIndices.includes(idx))
+      : file.hunks;
+
+    if (startLine !== null || endLine !== null) {
+      const s = startLine ?? 1;
+      const e = endLine ?? Number.MAX_SAFE_INTEGER;
+      selected = selected.filter((h) => {
+        const hStart = h.newStart;
+        const hEnd = h.newStart + Math.max(h.newLines, 1) - 1;
+        return hEnd >= s && hStart <= e;
+      });
+    }
+
+    if (selected.length === 0) {
+      return `No diff hunks matched for ${relPath}. Available hunks: 0..${file.hunks.length - 1}.`;
+    }
+
+    const out: string[] = [
+      `### DIFF: ${file.path} (${selected.length}/${file.hunks.length} hunks) | ${describeLegalLines(file)}`,
+    ];
+    let used = out[0]!.length;
+    let truncatedAt: number | null = null;
+    selected.forEach((hunk, idx) => {
+      if (truncatedAt !== null) return;
+      const hunkIdx = hunk.index ?? idx;
+      const block = formatSingleHunk(hunk, hunkIdx);
+      if (out.length > 1 && used + block.length + 1 > MAX_TOOL_OUTPUT) {
+        truncatedAt = hunkIdx;
+        return;
+      }
+      out.push(block);
+      used += block.length + 1;
+    });
+    if (truncatedAt !== null) {
+      out.push(
+        `[truncated before hunk #${truncatedAt}; call read_diff_hunks with hunkIndices=[${truncatedAt}, ...] to inspect remaining hunks]`,
+      );
+    }
+    const idxLabel =
+      rawIndices && rawIndices.length > 0
+        ? ` hunks [${rawIndices.slice(0, 6).join(',')}]`
+        : startLine !== null
+          ? `:${startLine}-${endLine ?? ''}`
+          : '';
+    state.lastSummary = `Read diff ${relPath}${idxLabel}`;
+    return truncate(out.join('\n'));
+  }
+
   const handlers: Record<
     string,
     (args: Record<string, unknown>, signal: AbortSignal) => Promise<string>
@@ -283,6 +384,8 @@ export function createToolExecutor(ctx: ToolContext): ToolExecutor {
     find_files: findFilesTool,
     git_show_base: gitShowBaseTool,
     git_blame: gitBlameTool,
+    get_pr_diff_stat: getPrDiffStatTool,
+    read_diff_hunks: readDiffHunksTool,
   };
 
   const specs: LlmToolSpec[] = [
@@ -362,6 +465,37 @@ export function createToolExecutor(ctx: ToolContext): ToolExecutor {
         required: ['path', 'startLine', 'endLine'],
       },
     },
+    {
+      name: 'get_pr_diff_stat',
+      description:
+        'List changed files in this PR with status, +add/-del counts, hunk counts, and hunk context headers. Use to triage and locate high-risk files before pulling detailed diffs.',
+      parameters: {
+        type: 'object',
+        properties: {
+          pathPrefix: { type: 'string', description: 'Optional directory/path prefix filter, e.g. "packages/server/"' },
+          includeNonBusiness: { type: 'boolean', default: true, description: 'Include test/docs/config files (default true)' },
+        },
+      },
+    },
+    {
+      name: 'read_diff_hunks',
+      description:
+        'Read specific diff hunks of a changed file in this PR with legal [L<n>/R<n>] line number prefixes for GitHub review anchors. Use for large files or on-demand inspection.',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Repository-relative path of a changed file in this PR' },
+          hunkIndices: {
+            type: 'array',
+            items: { type: 'integer' },
+            description: 'Optional 0-based hunk indices to read (e.g. [0, 1, 2])',
+          },
+          startLine: { type: 'integer', description: 'Optional RIGHT-side start line filter' },
+          endLine: { type: 'integer', description: 'Optional RIGHT-side end line filter' },
+        },
+        required: ['path'],
+      },
+    },
   ];
 
   return {
@@ -385,6 +519,23 @@ export function createToolExecutor(ctx: ToolContext): ToolExecutor {
       return state.lastSummary;
     },
   };
+}
+
+/** Render a single diff hunk with legal [L<n>/R<n>] line number tags */
+export function formatSingleHunk(hunk: DiffFile['hunks'][number], fallbackIndex = 0): string {
+  const idx = hunk.index ?? fallbackIndex;
+  const parts: string[] = [`# hunk ${idx}: ${hunk.header}`];
+  for (const line of hunk.lines) {
+    const prefix = line.type === 'add' ? '+' : line.type === 'delete' ? '-' : ' ';
+    const lineNo =
+      line.type === 'context'
+        ? `L${line.oldLine}/R${line.newLine}`
+        : line.type === 'add'
+          ? `R${line.newLine}`
+          : `L${line.oldLine}`;
+    parts.push(`${prefix} [${lineNo}] ${line.content}`);
+  }
+  return parts.join('\n');
 }
 
 /** Format legal line ranges for pr_review prompts */

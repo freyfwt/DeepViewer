@@ -5,7 +5,7 @@ const RETRYABLE_STATUS = new Set([429, 502, 503, 504]);
 export const DEFAULT_HEADERS_TIMEOUT_MS = 120_000;
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 120_000;
 export const DEFAULT_STEP_TIMEOUT_MS = 600_000;
-export const SALVAGE_STEP_TIMEOUT_MS = 180_000;
+export const SALVAGE_STEP_TIMEOUT_MS = 120_000;
 /** 单步纯思考阶段（尚无正文或工具调用）的软字符上限，防止长思维链空耗满 600s */
 export const DEFAULT_REASONING_SOFT_MAX_CHARS = 36_000;
 

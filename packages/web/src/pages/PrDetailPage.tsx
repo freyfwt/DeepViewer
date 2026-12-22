@@ -16,6 +16,10 @@ import {
   X,
   Loader2,
   CheckCircle2,
+  Zap,
+  Layers,
+  ShieldCheck,
+  SkipForward,
 } from 'lucide-react';
 import type {
   DiffFile,
@@ -23,6 +27,7 @@ import type {
   FileReview,
   PrDetailMeta,
   ReviewComment,
+  ReviewMode,
   RemotePrComment,
   CommentSeverity,
   TaskTraceEntry,
@@ -255,7 +260,12 @@ export function PrDetailPage() {
     }
   };
 
-  const runReview = async (opts: { filePaths?: string[]; clearPreviousAi?: boolean; force?: boolean }) => {
+  const runReview = async (opts: {
+    filePaths?: string[];
+    mode?: ReviewMode;
+    clearPreviousAi?: boolean;
+    force?: boolean;
+  }) => {
     setPageError(null);
     if (opts.clearPreviousAi) {
       // 同步清除本地缓存中未发布的旧 AI 意见与旧检视状态，避免新旧混排
@@ -275,7 +285,12 @@ export function PrDetailPage() {
     try {
       await consumeSsePost(
         `/api/prs/${repoId}/${prNumber}/review`,
-        { filePaths: opts.filePaths, clearPreviousAi: opts.clearPreviousAi, force: opts.force },
+        {
+          filePaths: opts.filePaths,
+          mode: opts.mode,
+          clearPreviousAi: opts.clearPreviousAi,
+          force: opts.force,
+        },
         {
           onEvent: (event) => {
             applyTaskEvent('review', event, { setRunningTask, updateRunningTask }, controller);
@@ -615,6 +630,26 @@ export function PrDetailPage() {
             onStart={() => void runReview({})}
             onForce={() => void runReview({ clearPreviousAi: true })}
             onCancel={() => cancelTask(runningReview)}
+            extraMenuItems={[
+              {
+                icon: <Layers className="h-3.5 w-3.5 text-[#8db2ff]" />,
+                label: tr('Smart Tiered Review', '智能分层检视（推荐）'),
+                description: tr('Auto-triage core, fast-scan peripheral, skip noise', '自动分诊：核心深审 · 外围极速 · 低风险跳过'),
+                onClick: () => void runReview({ mode: 'smart' }),
+              },
+              {
+                icon: <Zap className="h-3.5 w-3.5 text-amber-400" />,
+                label: tr('Focused Review (Fast)', '聚焦检视（大 PR 极速）'),
+                description: tr('On-demand exploration for P0/P1 bugs in 1–3 min', '全局按需拉 Diff，1–3 分钟直抓高危缺陷'),
+                onClick: () => void runReview({ mode: 'focused' }),
+              },
+              {
+                icon: <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />,
+                label: tr('Thorough Full Review', '彻底全量检视（不跳过）'),
+                description: tr('Cover every non-ignored file including skipped ones', '逐文件全覆盖，补审已跳过文件'),
+                onClick: () => void runReview({ mode: 'thorough' }),
+              },
+            ]}
           />
         </div>
       </div>
@@ -1039,6 +1074,7 @@ function AiTaskButton({
   onStart,
   onForce,
   onCancel,
+  extraMenuItems,
 }: {
   icon: ReactNode;
   label: string;
@@ -1047,6 +1083,12 @@ function AiTaskButton({
   onStart: () => void;
   onForce: () => void;
   onCancel: () => void;
+  extraMenuItems?: Array<{
+    icon: ReactNode;
+    label: string;
+    description?: string;
+    onClick: () => void;
+  }>;
 }) {
   const { tr } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -1082,16 +1124,45 @@ function AiTaskButton({
         <ChevronDown className="h-3.5 w-3.5" />
       </button>
       {menuOpen && (
-        <div className="absolute right-0 top-full z-20 mt-1 w-48 rounded-md border border-[#2a3247] bg-[#141926] py-1 shadow-xl">
-          <button
-            onClick={() => {
-              setMenuOpen(false);
-              onStart();
-            }}
-            className="flex w-full items-center gap-1.5 px-3 py-1.5 text-xs text-slate-300 hover:bg-[#1b2334]"
-          >
-            <Sparkles className="h-3 w-3" /> {tr('Unfinished files only', '仅未完成文件')}
-          </button>
+        <div
+          className={cn(
+            'absolute right-0 top-full z-20 mt-1 rounded-md border border-[#2a3247] bg-[#141926] py-1 shadow-xl',
+            extraMenuItems && extraMenuItems.length > 0 ? 'w-64' : 'w-48',
+          )}
+        >
+          {extraMenuItems && extraMenuItems.length > 0 ? (
+            <>
+              {extraMenuItems.map((item, i) => (
+                <button
+                  key={i}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    item.onClick();
+                  }}
+                  className="flex w-full items-start gap-2 px-3 py-2 text-left text-xs text-slate-200 hover:bg-[#1b2334]"
+                >
+                  <span className="mt-0.5 shrink-0">{item.icon}</span>
+                  <span className="min-w-0">
+                    <span className="block font-medium">{item.label}</span>
+                    {item.description && (
+                      <span className="mt-0.5 block text-[10px] text-slate-500">{item.description}</span>
+                    )}
+                  </span>
+                </button>
+              ))}
+              <div className="my-1 border-t border-[#1e2536]" />
+            </>
+          ) : (
+            <button
+              onClick={() => {
+                setMenuOpen(false);
+                onStart();
+              }}
+              className="flex w-full items-center gap-1.5 px-3 py-1.5 text-xs text-slate-300 hover:bg-[#1b2334]"
+            >
+              <Sparkles className="h-3 w-3" /> {tr('Unfinished files only', '仅未完成文件')}
+            </button>
+          )}
           <button
             onClick={() => {
               setMenuOpen(false);
@@ -1248,6 +1319,13 @@ function FileDrawer({
                 ) : rev?.status === 'running' ? (
                   <span title={tr('AI Reviewing...', 'AI 检视中...')}>
                     <Loader2 className="h-3 w-3 animate-spin text-[#8db2ff]" />
+                  </span>
+                ) : rev?.status === 'skipped' ? (
+                  <span
+                    title={rev.triageReason ?? tr('Skipped (low risk)', '已跳过（低风险）')}
+                    className="text-slate-500"
+                  >
+                    <SkipForward className="h-3 w-3" />
                   </span>
                 ) : rev?.status === 'failed' ? (
                   <span
@@ -1442,7 +1520,10 @@ function FileSection({
             )}
             className="flex shrink-0 items-center gap-1 rounded bg-emerald-500/12 px-1.5 py-0.5 text-[11px] text-emerald-400"
           >
-            <CheckCircle2 className="h-3 w-3" /> {tr('Reviewed · No issues found', '已检视 · 无问题')}
+            <CheckCircle2 className="h-3 w-3" />{' '}
+            {fileReview.tier === 'fast'
+              ? tr('Fast-scanned · Clean', '极速已扫 · 无问题')
+              : tr('Reviewed · No issues found', '已检视 · 无问题')}
           </span>
         )}
         {fileReview?.status === 'completed' && comments.length > 0 && (
@@ -1459,6 +1540,14 @@ function FileSection({
           >
             <CheckCircle2 className="h-3 w-3" />{' '}
             {tr('Reviewed · {n} comments', '已检视 · {n} 条', { n: comments.length })}
+          </span>
+        )}
+        {fileReview?.status === 'skipped' && (
+          <span
+            title={fileReview.triageReason ?? tr('Skipped during triage (low risk)', '分诊已跳过（低风险）')}
+            className="flex shrink-0 items-center gap-1 rounded bg-slate-500/15 px-1.5 py-0.5 text-[11px] text-slate-400"
+          >
+            <SkipForward className="h-3 w-3" /> {tr('Skipped', '已跳过')}
           </span>
         )}
         {fileReview?.status === 'failed' && (

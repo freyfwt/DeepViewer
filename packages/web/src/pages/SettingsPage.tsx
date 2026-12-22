@@ -23,6 +23,8 @@ import type {
   AppSettings,
   AgentProviderConfig,
   LlmProtocol,
+  ReasoningEffort,
+  ReviewMode,
   ThinkingLang,
   UiLang,
   UpsertProviderInput,
@@ -821,6 +823,99 @@ function ProvidersTab({ onToast }: { onToast: ToastFn }) {
         </div>
       </div>
 
+      <div className="rounded-lg border border-[#1e2536] bg-[#121826] p-5">
+        <h2 className="mb-1 text-sm font-medium">{tr('Code Review Strategy', '全量检视加速策略')}</h2>
+        <p className="mb-4 text-xs text-slate-500">
+          {tr(
+            'Tune default review mode, parallel batch concurrency, and repository guideline loading (REVIEW.md / AGENTS.md) for faster large-PR reviews.',
+            '配置大 PR 的默认检视模式、并发批次数以及仓内审阅规范（REVIEW.md / AGENTS.md）自动加载。',
+          )}
+        </p>
+        <div className="grid grid-cols-2 gap-4">
+          <label className="text-xs text-slate-400">
+            {tr('Default Review Mode', '默认检视模式')}
+            <select
+              value={settings?.defaultReviewMode ?? 'smart'}
+              onChange={(e) => {
+                const next = e.target.value as ReviewMode;
+                save.mutate(
+                  { defaultReviewMode: next },
+                  {
+                    onSuccess: () =>
+                      onToast('success', tr('Default review mode saved', '默认检视模式已保存')),
+                    onError: (err) =>
+                      onToast('error', tr('Save failed: {message}', '保存失败：{message}', { message: err.message })),
+                  },
+                );
+              }}
+              className="mt-1 w-full rounded-md border border-[#2a3247] bg-[#0f1420] px-2.5 py-1.5 text-[13px] text-slate-200"
+            >
+              <option value="smart">{tr('Smart Tiered (Recommended)', '智能分层（推荐）')}</option>
+              <option value="focused">{tr('Focused (Fast P0/P1 scan for large PRs)', '聚焦检视（大 PR 极速抓高危）')}</option>
+              <option value="thorough">{tr('Thorough (Cover every file)', '彻底全量（不跳过任何文件）')}</option>
+            </select>
+            <span className="mt-1 block text-[11px] text-slate-600">
+              {tr(
+                'Smart skips triage on small PRs (<8 files) and auto-tiers large PRs into deep/fast/skip.',
+                '智能模式对小 PR（<8 文件）零开销直审，对大 PR 自动分诊为深审/极速/跳过。',
+              )}
+            </span>
+          </label>
+          <label className="text-xs text-slate-400">
+            {tr('Parallel Review Concurrency (1–10)', '检视并发批次数（1–10）')}
+            <input
+              type="number"
+              min={1}
+              max={10}
+              value={settings?.reviewConcurrency ?? 5}
+              onChange={(e) => {
+                const val = Math.min(10, Math.max(1, Number(e.target.value) || 5));
+                save.mutate(
+                  { reviewConcurrency: val },
+                  {
+                    onSuccess: () =>
+                      onToast('success', tr('Review concurrency saved', '检视并发数已保存')),
+                    onError: (err) =>
+                      onToast('error', tr('Save failed: {message}', '保存失败：{message}', { message: err.message })),
+                  },
+                );
+              }}
+              className="mt-1 w-full rounded-md border border-[#2a3247] bg-[#0f1420] px-2.5 py-1.5 text-[13px] text-slate-200"
+            />
+            <span className="mt-1 block text-[11px] text-slate-600">
+              {tr(
+                'Default 5. Lower to 3 if your LLM gateway rate-limits frequently.',
+                '默认 5；若上游 API 容易触发 429 限流可调低至 3。',
+              )}
+            </span>
+          </label>
+        </div>
+        <label className="mt-4 flex cursor-pointer items-center gap-2 text-xs text-slate-300">
+          <input
+            type="checkbox"
+            checked={settings?.enableRepoGuidelines ?? true}
+            onChange={(e) => {
+              save.mutate(
+                { enableRepoGuidelines: e.target.checked },
+                {
+                  onSuccess: () =>
+                    onToast('success', tr('Repository guidelines setting saved', '仓内规范加载设置已保存')),
+                  onError: (err) =>
+                    onToast('error', tr('Save failed: {message}', '保存失败：{message}', { message: err.message })),
+                },
+              );
+            }}
+            className="h-3.5 w-3.5 rounded border-[#2a3247] bg-[#0f1420] accent-[#3b62d9]"
+          />
+          <span>
+            {tr(
+              'Auto-load repository guidelines (REVIEW.md / AGENTS.md / CLAUDE.md, up to 4,000 chars)',
+              '自动读取仓库审阅规范（REVIEW.md / AGENTS.md / CLAUDE.md，最多 4,000 字符）',
+            )}
+          </span>
+        </label>
+      </div>
+
       <div className="space-y-2">
         {providers.map((p) => {
           const result = testResult[p.id];
@@ -912,6 +1007,7 @@ function ProviderEditorModal({ provider, onClose }: { provider: AgentProviderCon
     temperature: provider?.temperature ?? 0.2,
     maxToolSteps: provider?.maxToolSteps ?? 25,
     maxTokens: provider?.maxTokens ?? 65536,
+    reasoningEffort: (provider?.reasoningEffort ?? '') as ReasoningEffort | '',
   });
   const [error, setError] = useState<string | null>(null);
 
@@ -925,6 +1021,7 @@ function ProviderEditorModal({ provider, onClose }: { provider: AgentProviderCon
         temperature: form.temperature,
         maxToolSteps: form.maxToolSteps,
         maxTokens: form.maxTokens,
+        reasoningEffort: form.reasoningEffort ? (form.reasoningEffort as ReasoningEffort) : null,
       };
       if (form.apiKey.trim()) payload['apiKey'] = form.apiKey.trim();
       if (provider) {
@@ -1045,6 +1142,25 @@ function ProviderEditorModal({ provider, onClose }: { provider: AgentProviderCon
               />
             </label>
           </div>
+          <label className="block text-xs text-slate-400">
+            {tr('Reasoning Effort (Optional)', '推理强度（可选）')}
+            <select
+              value={form.reasoningEffort}
+              onChange={(e) => setForm({ ...form, reasoningEffort: e.target.value as ReasoningEffort | '' })}
+              className="mt-1 w-full rounded-md border border-[#2a3247] bg-[#0f1420] px-2.5 py-2 text-sm text-slate-200"
+            >
+              <option value="">{tr('Default (omit parameter for maximum gateway compatibility)', '默认（不发送该字段，兼容所有网关）')}</option>
+              <option value="low">low</option>
+              <option value="medium">medium</option>
+              <option value="high">high</option>
+            </select>
+            <span className="mt-1 block text-[11px] text-slate-600">
+              {tr(
+                'When set, triage / fast scan / salvage steps automatically downgrade to low to speed up large PR reviews.',
+                '开启后，全局分诊 / 极速扫描 / 兜底收口会自动降档到 low 以大幅加速大 PR 检视。',
+              )}
+            </span>
+          </label>
         </div>
         {error && <p className="mt-3 text-xs text-red-400">{error}</p>}
         <div className="mt-5 flex justify-end gap-2">

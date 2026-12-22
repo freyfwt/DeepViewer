@@ -1,7 +1,7 @@
 import { nanoid } from 'nanoid';
 import { and, asc, eq } from 'drizzle-orm';
-import type { DiffFile, FileReview, FileReviewStatus, FileReviewTrace } from '@deepviewer/shared';
-import { FileReviewTraceSchema } from '@deepviewer/shared';
+import type { DiffFile, FileReview, FileReviewStatus, FileReviewTrace, ReviewTier } from '@deepviewer/shared';
+import { FileReviewTraceSchema, ReviewTierSchema } from '@deepviewer/shared';
 import { getDb } from '../client.js';
 import { fileReviews } from '../schema.js';
 
@@ -17,7 +17,15 @@ interface FileReviewRow {
   model: string | null;
   errorMessage: string | null;
   traceJson: string | null;
+  tier: string | null;
+  triageReason: string | null;
   updatedAt: string;
+}
+
+function parseTier(raw: string | null): ReviewTier | null {
+  if (!raw) return null;
+  const parsed = ReviewTierSchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
 }
 
 function parseTrace(raw: string | null): FileReviewTrace | null {
@@ -43,6 +51,8 @@ function toDomain(row: FileReviewRow): FileReview {
     model: row.model,
     errorMessage: row.errorMessage,
     trace: parseTrace(row.traceJson),
+    tier: parseTier(row.tier),
+    triageReason: row.triageReason,
     updatedAt: row.updatedAt,
   };
 }
@@ -58,6 +68,8 @@ export function upsertFileReview(input: {
   model?: string | null;
   errorMessage?: string | null;
   trace?: FileReviewTrace | null;
+  tier?: ReviewTier | null;
+  triageReason?: string | null;
 }): FileReview {
   const now = new Date().toISOString();
   const existing = getFileReview(input.prId, input.headSha, input.filePath);
@@ -66,6 +78,8 @@ export function upsertFileReview(input: {
   const model = input.model !== undefined ? input.model : (existing?.model ?? null);
   const trace = input.trace !== undefined ? input.trace : (existing?.trace ?? null);
   const traceJson = trace ? JSON.stringify(trace) : null;
+  const tier = input.tier !== undefined ? input.tier : (existing?.tier ?? null);
+  const triageReason = input.triageReason !== undefined ? input.triageReason : (existing?.triageReason ?? null);
 
   getDb()
     .insert(fileReviews)
@@ -81,6 +95,8 @@ export function upsertFileReview(input: {
       model,
       errorMessage: input.errorMessage ?? null,
       traceJson,
+      tier,
+      triageReason,
       updatedAt: now,
     })
     .onConflictDoUpdate({
@@ -93,6 +109,8 @@ export function upsertFileReview(input: {
         model,
         errorMessage: input.errorMessage ?? null,
         traceJson,
+        tier,
+        triageReason,
         updatedAt: now,
       },
     })
@@ -206,6 +224,8 @@ export function inheritUnchangedFileReviews(
       model: source.model,
       errorMessage: null,
       trace: parseTrace(source.traceJson),
+      tier: parseTier(source.tier),
+      triageReason: source.triageReason,
     });
     inherited += 1;
   }

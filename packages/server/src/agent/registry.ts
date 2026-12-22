@@ -80,3 +80,17 @@ export const PrReviewOutputSchema = z.object({
   ),
 });
 export type PrReviewOutput = z.infer<typeof PrReviewOutputSchema>;
+
+export const ReviewTriageOutputSchema = z.object({
+  prIntent: z.string().default(''),
+  crossCuttingRisks: z.array(z.string()).default([]),
+  files: z.array(
+    z.object({
+      filePath: z.string(),
+      tier: z.enum(['deep', 'fast', 'skip']),
+      groupId: z.string().default('default'),
+      reason: z.string().default(''),
+    }),
+  ),
+});
+export type ReviewTriageOutput = z.infer<typeof ReviewTriageOutputSchema>;

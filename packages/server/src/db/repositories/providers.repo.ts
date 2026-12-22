@@ -19,6 +19,7 @@ interface ProviderRow {
   temperature: number;
   maxToolSteps: number;
   maxTokens: number;
+  reasoningEffort: string | null;
   extraHeadersJson: string;
   createdAt: string;
   updatedAt: string;
@@ -45,6 +46,7 @@ function toConfig(row: ProviderRow): AgentProviderConfig {
     temperature: row.temperature,
     maxToolSteps: row.maxToolSteps,
     maxTokens: row.maxTokens,
+    reasoningEffort: row.reasoningEffort ?? null,
     extraHeaders,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -98,6 +100,7 @@ export function createProvider(input: UpsertProviderInput & { apiKey: string }):
       temperature: input.temperature ?? 0.2,
       maxToolSteps: input.maxToolSteps ?? 25,
       maxTokens: input.maxTokens ?? 65536,
+      reasoningEffort: input.reasoningEffort ?? null,
       extraHeadersJson: JSON.stringify(input.extraHeaders ?? {}),
       createdAt: now,
       updatedAt: now,
@@ -138,6 +141,7 @@ export function updateProvider(
       temperature: patch.temperature ?? existing.temperature,
       maxToolSteps: patch.maxToolSteps ?? existing.maxToolSteps,
       maxTokens: patch.maxTokens ?? existing.maxTokens,
+      reasoningEffort: patch.reasoningEffort !== undefined ? patch.reasoningEffort : existing.reasoningEffort,
       extraHeadersJson: patch.extraHeaders ? JSON.stringify(patch.extraHeaders) : existing.extraHeadersJson,
       updatedAt: new Date().toISOString(),
     })

@@ -138,13 +138,24 @@ export function createAnthropicClient(): LlmClient {
       const streaming = Boolean(opts.stream);
       const cacheKey = `${opts.baseUrl}::${opts.model}::${opts.maxTokens}`;
 
-      const buildBody = (withCacheControl: boolean, maxTokensValue: number): Record<string, unknown> => {
+      const effortBudgetMap = { low: 1024, medium: 4096, high: 10240 } as const;
+      const buildBody = (
+        withCacheControl: boolean,
+        maxTokensValue: number,
+        withThinking: boolean,
+      ): Record<string, unknown> => {
+        const thinkingBudget =
+          withThinking && opts.reasoningEffort ? effortBudgetMap[opts.reasoningEffort] : 0;
+        const enableThinking = thinkingBudget > 0 && maxTokensValue > thinkingBudget + 256;
         const body: Record<string, unknown> = {
           model: opts.model,
           max_tokens: maxTokensValue,
-          temperature: opts.temperature,
+          temperature: enableThinking ? 1 : opts.temperature,
           messages,
         };
+        if (enableThinking) {
+          body['thinking'] = { type: 'enabled', budget_tokens: thinkingBudget };
+        }
         if (system) {
           body['system'] = withCacheControl
             ? [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }]
@@ -185,10 +196,16 @@ export function createAnthropicClient(): LlmClient {
         );
 
       let withCacheControl = Boolean(system || (opts.tools && opts.tools.length > 0));
+      let withThinking = Boolean(opts.reasoningEffort);
       let currentMaxTokens = maxTokensFallbackCache.get(cacheKey) ?? opts.maxTokens;
-      let res = await doFetch(buildBody(withCacheControl, currentMaxTokens));
-      for (let retry = 0; retry < 2 && !res.ok && (res.status === 400 || res.status === 422); retry += 1) {
+      let res = await doFetch(buildBody(withCacheControl, currentMaxTokens, withThinking));
+      for (let retry = 0; retry < 3 && !res.ok && (res.status === 400 || res.status === 422); retry += 1) {
         const text = await res.text().catch(() => '');
+        if (withThinking && /thinking|budget_tokens|temperature|not support|unsupported|invalid/i.test(text)) {
+          withThinking = false;
+          res = await doFetch(buildBody(withCacheControl, currentMaxTokens, false));
+          continue;
+        }
         if (
           /max_tokens|token.*limit|exceed|range|maximum|小于等于|不超过/i.test(text) &&
           currentMaxTokens > 8192
@@ -196,12 +213,12 @@ export function createAnthropicClient(): LlmClient {
           const ceiling = parseMaxTokensCeiling(text, currentMaxTokens);
           currentMaxTokens = ceiling ?? (currentMaxTokens > 16384 ? 16384 : 8192);
           maxTokensFallbackCache.set(cacheKey, currentMaxTokens);
-          res = await doFetch(buildBody(withCacheControl, currentMaxTokens));
+          res = await doFetch(buildBody(withCacheControl, currentMaxTokens, withThinking));
           continue;
         }
         if (withCacheControl && /cache_control|system|invalid|not support|unsupported/i.test(text)) {
           withCacheControl = false;
-          res = await doFetch(buildBody(false, currentMaxTokens));
+          res = await doFetch(buildBody(false, currentMaxTokens, withThinking));
           continue;
         }
         throw new AppError(

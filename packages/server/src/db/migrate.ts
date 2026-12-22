@@ -23,6 +23,7 @@ export function runMigrations(db: Database.Database): void {
       temperature REAL NOT NULL DEFAULT 0.2,
       max_tool_steps INTEGER NOT NULL DEFAULT 25,
       max_tokens INTEGER NOT NULL DEFAULT 65536,
+      reasoning_effort TEXT,
       extra_headers_json TEXT NOT NULL DEFAULT '{}',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
@@ -107,6 +108,8 @@ export function runMigrations(db: Database.Database): void {
       model TEXT,
       error_message TEXT,
       trace_json TEXT,
+      tier TEXT,
+      triage_reason TEXT,
       updated_at TEXT NOT NULL,
       UNIQUE(pr_id, head_sha, file_path)
     );
@@ -176,5 +179,16 @@ export function runMigrations(db: Database.Database): void {
   const fileReviewCols = db.prepare('PRAGMA table_info(file_reviews)').all() as Array<{ name: string }>;
   if (!fileReviewCols.some((col) => col.name === 'trace_json')) {
     db.exec('ALTER TABLE file_reviews ADD COLUMN trace_json TEXT');
+  }
+  if (!fileReviewCols.some((col) => col.name === 'tier')) {
+    db.exec('ALTER TABLE file_reviews ADD COLUMN tier TEXT');
+  }
+  if (!fileReviewCols.some((col) => col.name === 'triage_reason')) {
+    db.exec('ALTER TABLE file_reviews ADD COLUMN triage_reason TEXT');
+  }
+
+  const providerCols = db.prepare('PRAGMA table_info(agent_providers)').all() as Array<{ name: string }>;
+  if (!providerCols.some((col) => col.name === 'reasoning_effort')) {
+    db.exec('ALTER TABLE agent_providers ADD COLUMN reasoning_effort TEXT');
   }
 }

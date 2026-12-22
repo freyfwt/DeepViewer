@@ -8,8 +8,11 @@ import type {
   ExplanationBlock,
   FileReview,
   PrDetailMeta,
+  PrSummary,
+  ReasoningEffort,
   RemotePrComment,
   ReviewComment,
+  ReviewMode,
   SummaryLang,
   UiLang,
 } from '@deepviewer/shared';
@@ -42,6 +45,16 @@ export type AgentTaskInput =
       targetFiles: DiffFile[];
       remoteComments: RemotePrComment[];
       customPrompt: string;
+      /** 检视模式（默认 smart；单文件显式重跑由外层强制走 deep） */
+      mode?: ReviewMode;
+      /** 是否单文件/指定子集显式检视（跳过 Triage 直接深审） */
+      explicitSubset?: boolean;
+      /** 并发批次数（默认 5） */
+      reviewConcurrency?: number;
+      /** 是否自动加载仓库内 REVIEW.md / AGENTS.md 等审阅规范（默认 true） */
+      enableRepoGuidelines?: boolean;
+      /** 可选的已缓存 PR 概览（辅助 Triage 理解 PR 意图，避免重复推理） */
+      cachedSummary?: Pick<PrSummary, 'motivation' | 'keyChanges' | 'impact' | 'readingOrder'> | null;
     }
   | {
       kind: 'comment_discuss';
@@ -153,6 +166,8 @@ export interface LlmRequestOptions {
   idleTimeoutMs?: number;
   /** 纯思考阶段（尚无正文/工具调用）允许的最大字符数，超限触发 runaway_reasoning 早停（0 表示禁用） */
   reasoningMaxChars?: number;
+  /** 可选推理强度提示（仅在 Provider 显式配置了 reasoningEffort 时才透传给上游网关） */
+  reasoningEffort?: ReasoningEffort | null;
   onDelta?: (delta: string) => void;
   /** 流式收到思考增量时的回调（GLM/DeepSeek reasoning_content、Anthropic thinking、Responses reasoning） */
   onReasoningDelta?: (delta: string) => void;
@@ -182,6 +197,20 @@ export interface StructuredLoopOptions<T> {
   toolStepMaxTokens?: number;
   /** 最终无工具步 max_tokens 封顶 */
   finalStepMaxTokens?: number;
+  /** 单步流式总超时覆盖（毫秒） */
+  stepTimeoutMs?: number;
+  /** 单步纯思考软字符上限覆盖（0 表示禁用） */
+  reasoningMaxChars?: number;
+  /** salvage 强制收口阶段纯思考软字符上限覆盖 */
+  salvageReasoningMaxChars?: number;
+  /** salvage 强制收口阶段总超时覆盖（毫秒） */
+  salvageTimeoutMs?: number;
+  /** 本任务推理强度覆盖（仅在 provider.reasoningEffort 非空时生效） */
+  reasoningEffort?: ReasoningEffort | null;
+  /** salvage 阶段推理强度覆盖（仅在 provider.reasoningEffort 非空时生效） */
+  salvageReasoningEffort?: ReasoningEffort | null;
+  /** 可选跨批共享只读工具缓存（PR 级复用，避免并发批重复读同一文件/rg 搜索） */
+  sharedToolCache?: Map<string, Promise<string>>;
   /** 最终无工具步是否启用 JSON Mode（默认 true） */
   jsonMode?: boolean;
   /** 进度事件展示前缀（如文件路径或批次号） */

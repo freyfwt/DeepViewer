@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { CheckCircle2, MessageSquare, RotateCcw } from 'lucide-react';
+import { CheckCircle2, MessageSquare, RotateCcw, SearchCode, SkipForward } from 'lucide-react';
 import type { ExplanationBlock, FileExplanation, FileReview, ReviewComment } from '@deepviewer/shared';
 import { ExplanationCard } from './ExplanationCard.js';
 import { ReviewCommentCard } from './ReviewCommentCard.js';
@@ -165,6 +165,12 @@ export function FileCardsColumn({
     viewFilter !== 'explanations' &&
     viewFilter !== 'selected';
 
+  const reviewSkipped =
+    fileReview?.status === 'skipped' &&
+    comments.length === 0 &&
+    viewFilter !== 'explanations' &&
+    viewFilter !== 'selected';
+
   const showReviewTrace =
     (fileReview?.status === 'completed' || fileReview?.status === 'failed') &&
     Boolean(fileReview.trace) &&
@@ -215,6 +221,11 @@ export function FileCardsColumn({
           </div>
           <p className="mt-1 text-[11px] text-slate-500">
             {tr('Reviewed at {time}', '检视于 {time}', { time: formatDateTime(fileReview.updatedAt, lang) })}
+            {fileReview.tier === 'fast'
+              ? tr(' · Fast scan', ' · 极速扫描')
+              : fileReview.tier === 'deep'
+                ? tr(' · Deep review', ' · 深度检视')
+                : ''}
             {fileReview.model ? tr(' · Model {model}', ' · 模型 {model}', { model: fileReview.model }) : ''}
           </p>
           {fileReview.trace && (
@@ -222,10 +233,32 @@ export function FileCardsColumn({
           )}
         </div>
       )}
+      {reviewSkipped && fileReview && (
+        <div className="rounded-lg border border-slate-500/25 bg-slate-500/[0.06] px-4 py-3.5 text-xs text-slate-300">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 font-medium text-slate-300">
+              <SkipForward className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+              {tr('Skipped during review triage', '分诊阶段已跳过此文件')}
+            </span>
+            {onReviewFile && (
+              <button
+                type="button"
+                onClick={onReviewFile}
+                className="flex shrink-0 items-center gap-1 rounded border border-[#3b62d9]/40 bg-[#3b62d9]/15 px-2 py-0.5 text-[11px] text-[#93c5fd] hover:bg-[#3b62d9]/25 hover:text-white"
+              >
+                <SearchCode className="h-3 w-3" /> {tr('Deep review this file', '深度检视此文件')}
+              </button>
+            )}
+          </div>
+          {fileReview.triageReason && (
+            <p className="mt-1.5 text-[11px] text-slate-400">{fileReview.triageReason}</p>
+          )}
+        </div>
+      )}
       {!reviewClean && showReviewTrace && fileReview?.trace && (
         <CompletedReviewTraceDisclosure trace={fileReview.trace} model={fileReview.model} />
       )}
-      {entries.length === 0 && !reviewClean && fileReview?.status !== 'running' && (
+      {entries.length === 0 && !reviewClean && !reviewSkipped && fileReview?.status !== 'running' && (
         <div className="rounded-lg border border-dashed border-[#2a3247] px-4 py-6 text-center text-xs text-slate-600">
           {tr('No explanation or review cards yet', '暂无导读 / 检视卡片')}
         </div>

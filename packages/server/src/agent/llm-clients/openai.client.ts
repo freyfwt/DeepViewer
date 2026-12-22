@@ -100,6 +100,9 @@ export function createOpenAiClient(): LlmClient {
           function: { name: t.name, description: t.description, parameters: t.parameters },
         }));
       }
+      if (opts.reasoningEffort) {
+        body['reasoning_effort'] = opts.reasoningEffort;
+      }
       const streaming = Boolean(opts.stream);
       if (streaming) {
         body['stream'] = true;
@@ -125,8 +128,15 @@ export function createOpenAiClient(): LlmClient {
 
       let currentBody = body;
       let res = await doFetch(currentBody);
-      for (let retry = 0; retry < 2 && !res.ok && (res.status === 400 || res.status === 422); retry += 1) {
+      for (let retry = 0; retry < 3 && !res.ok && (res.status === 400 || res.status === 422); retry += 1) {
         const text = await res.text().catch(() => '');
+        if (currentBody['reasoning_effort'] && /reasoning_effort|reasoning|unknown|unsupported|unrecognized|extra_forbidden|invalid/i.test(text)) {
+          const next = { ...currentBody };
+          delete next['reasoning_effort'];
+          currentBody = next;
+          res = await doFetch(currentBody);
+          continue;
+        }
         if (currentBody['response_format'] && /response_format|json_object|not support|unsupported|invalid/i.test(text)) {
           const next = { ...currentBody };
           delete next['response_format'];

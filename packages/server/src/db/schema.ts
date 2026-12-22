@@ -18,6 +18,7 @@ export const agentProviders = sqliteTable('agent_providers', {
   temperature: real('temperature').notNull().default(0.2),
   maxToolSteps: integer('max_tool_steps').notNull().default(25),
   maxTokens: integer('max_tokens').notNull().default(65536),
+  reasoningEffort: text('reasoning_effort'),
   extraHeadersJson: text('extra_headers_json').notNull().default('{}'),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
@@ -100,11 +101,13 @@ export const fileReviews = sqliteTable('file_reviews', {
   filePath: text('file_path').notNull(),
   fileBlobSha: text('file_blob_sha').notNull(),
   fileHunkHash: text('file_hunk_hash').notNull(),
-  status: text('status').notNull(), // 'pending'|'running'|'completed'|'failed'
+  status: text('status').notNull(), // 'pending'|'running'|'completed'|'failed'|'skipped'
   commentCount: integer('comment_count').notNull().default(0),
   model: text('model'),
   errorMessage: text('error_message'),
   traceJson: text('trace_json'),
+  tier: text('tier'),
+  triageReason: text('triage_reason'),
   updatedAt: text('updated_at').notNull(),
 });
 

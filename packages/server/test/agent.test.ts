@@ -342,10 +342,10 @@ describe('structured loop behaviors', () => {
 });
 
 describe('registry', () => {
-  it('dispatches builtin_llm and rejects reserved kinds', () => {
+  it('dispatches builtin_llm and cli_agent, and rejects reserved http_agent', () => {
     expect(registry.getAgentProvider('builtin_llm').kind).toBe('builtin_llm');
+    expect(registry.getAgentProvider('cli_agent').kind).toBe('cli_agent');
     expect(() => registry.getAgentProvider('http_agent')).toThrow(/v0.2/);
-    expect(() => registry.getAgentProvider('cli_agent')).toThrow(/v0.2/);
   });
 });
 
@@ -1525,5 +1525,122 @@ describe('harness optimizations (parallel tools, dedup, context preloader, fallb
     expect(failed).toBeDefined();
     expect((failed!['batchFailed'] as { filePaths: string[] }).filePaths).toEqual(['src/auth.ts']);
     expect((failed!['batchFailed'] as { trace?: unknown }).trace).toBeDefined();
+  });
+
+  it('forwards task-level reasoning_effort on OpenAI without provider config, caches 400 fallback, disables Anthropic thinking on salvage, and carries non-repetitive timeout notes', async () => {
+    const { LlmStreamTimeoutError } = await import('../src/agent/llm-clients/http.js');
+    const { createOpenAiClient } = await import('../src/agent/llm-clients/openai.client.js');
+    const { createAnthropicClient } = await import('../src/agent/llm-clients/anthropic.client.js');
+
+    // 1) OpenAI 协议：即使 provider.reasoningEffort 未配置，fast/salvage 仍透传 reasoning_effort='low'，且 timeout salvage 携带非重复收尾摘录
+    const capturedOpts: Array<{
+      reasoningEffort?: string | null;
+      disableThinking?: boolean;
+      messages: Array<{ role: string; content: string }>;
+    }> = [];
+    let turn = 0;
+    const timeoutNotes = `${'Step 1: checked array shapes and broadcasting invariants carefully across all dimensions. '.repeat(3)}Final conclusion: no defects found, return {"comments": []}.`;
+    const timeoutClient = {
+      async complete(opts: {
+        reasoningEffort?: string | null;
+        disableThinking?: boolean;
+        messages: Array<{ role: string; content: string }>;
+        onReasoningDelta?: (d: string) => void;
+      }) {
+        capturedOpts.push({
+          reasoningEffort: opts.reasoningEffort,
+          disableThinking: opts.disableThinking,
+          messages: opts.messages,
+        });
+        turn += 1;
+        if (turn === 1) {
+          opts.onReasoningDelta?.(timeoutNotes);
+          throw new LlmStreamTimeoutError('90s limit', 'total');
+        }
+        return { content: '{"ok":true}', toolCalls: [] };
+      },
+    };
+    const res = await runStructuredAgentLoop({
+      client: timeoutClient,
+      provider: { ...providerConfig, reasoningEffort: null },
+      systemPrompt: 'sys',
+      userPrompt: 'u',
+      tools: [],
+      reasoningEffort: 'low',
+      executeTool: async () => '',
+      schema: z.object({ ok: z.boolean() }),
+      signal,
+    });
+    expect(res.data).toEqual({ ok: true });
+    expect(capturedOpts[0]!.reasoningEffort).toBe('low');
+    expect(capturedOpts[1]!.reasoningEffort).toBe('low');
+    expect(capturedOpts[1]!.disableThinking).toBe(true);
+    expect(capturedOpts[1]!.messages.at(-1)!.content).toContain('Final conclusion: no defects found');
+
+    // 2) OpenAI 客户端在网关返回 400 拒绝 reasoning_effort 后自动剥离并缓存，后续调用不再携带该参数
+    const origFetch = globalThis.fetch;
+    const sentBodies: Array<Record<string, unknown>> = [];
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const parsed = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      sentBodies.push(parsed);
+      if ('reasoning_effort' in parsed) {
+        return new Response('{"error":"unsupported parameter: reasoning_effort"}', { status: 400 });
+      }
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+    try {
+      const c1 = createOpenAiClient();
+      await c1.complete({
+        baseUrl: 'http://no-effort.local/v1',
+        apiKey: 'k',
+        model: 'legacy-model',
+        messages: [{ role: 'user', content: 'hi' }],
+        temperature: 0.2,
+        maxTokens: 1024,
+        reasoningEffort: 'low',
+        stream: false,
+        signal,
+      });
+      // 第二次新建客户端，命中跨调用缓存，直接省略 reasoning_effort（无需再触发 400）
+      const c2 = createOpenAiClient();
+      await c2.complete({
+        baseUrl: 'http://no-effort.local/v1',
+        apiKey: 'k',
+        model: 'legacy-model',
+        messages: [{ role: 'user', content: 'hi again' }],
+        temperature: 0.2,
+        maxTokens: 1024,
+        reasoningEffort: 'low',
+        stream: false,
+        signal,
+      });
+      expect(sentBodies).toHaveLength(3);
+      expect(sentBodies[0]!['reasoning_effort']).toBe('low');
+      expect(sentBodies[1]!['reasoning_effort']).toBeUndefined();
+      expect(sentBodies[2]!['reasoning_effort']).toBeUndefined();
+
+      // 3) Anthropic 客户端收到 disableThinking=true 时绝不附加 thinking 字段
+      sentBodies.length = 0;
+      const ac = createAnthropicClient();
+      await ac.complete({
+        baseUrl: 'http://anthropic.local',
+        apiKey: 'k',
+        model: 'claude-sonnet',
+        messages: [{ role: 'user', content: 'hi' }],
+        temperature: 0.2,
+        maxTokens: 8192,
+        reasoningEffort: 'high',
+        disableThinking: true,
+        stream: false,
+        signal,
+      });
+      expect(sentBodies).toHaveLength(1);
+      expect(sentBodies[0]!['thinking']).toBeUndefined();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

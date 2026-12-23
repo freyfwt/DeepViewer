@@ -76,6 +76,14 @@ export function parseMaxTokensCeiling(errorText: string, requested: number): num
   return null;
 }
 
+const unsupportedReasoningEffortCache = new Set<string>();
+
+function markReasoningEffortUnsupported(key: string): void {
+  if (!key) return;
+  if (unsupportedReasoningEffortCache.size >= 200) unsupportedReasoningEffortCache.clear();
+  unsupportedReasoningEffortCache.add(key);
+}
+
 export function createOpenAiClient(): LlmClient {
   const maxTokensFallbackCache = new Map<string, number | 'omit'>();
 
@@ -83,6 +91,9 @@ export function createOpenAiClient(): LlmClient {
     async complete(opts: LlmRequestOptions): Promise<LlmStepResult> {
       const url = `${opts.baseUrl.replace(/\/+$/, '')}/chat/completions`;
       const cacheKey = `${opts.baseUrl}::${opts.model}::${opts.maxTokens}`;
+      const effortCacheKey = opts.reasoningEffort
+        ? `${opts.baseUrl}::${opts.model}::${opts.reasoningEffort}`
+        : '';
       const cachedLimit = maxTokensFallbackCache.get(cacheKey);
       const body: Record<string, unknown> = {
         model: opts.model,
@@ -100,7 +111,7 @@ export function createOpenAiClient(): LlmClient {
           function: { name: t.name, description: t.description, parameters: t.parameters },
         }));
       }
-      if (opts.reasoningEffort) {
+      if (opts.reasoningEffort && !unsupportedReasoningEffortCache.has(effortCacheKey)) {
         body['reasoning_effort'] = opts.reasoningEffort;
       }
       const streaming = Boolean(opts.stream);
@@ -131,6 +142,7 @@ export function createOpenAiClient(): LlmClient {
       for (let retry = 0; retry < 3 && !res.ok && (res.status === 400 || res.status === 422); retry += 1) {
         const text = await res.text().catch(() => '');
         if (currentBody['reasoning_effort'] && /reasoning_effort|reasoning|unknown|unsupported|unrecognized|extra_forbidden|invalid/i.test(text)) {
+          markReasoningEffortUnsupported(effortCacheKey);
           const next = { ...currentBody };
           delete next['reasoning_effort'];
           currentBody = next;

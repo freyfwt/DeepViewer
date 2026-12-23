@@ -3,7 +3,11 @@ import { AppError } from '../errors.js';
 import { createAnthropicClient } from './llm-clients/anthropic.client.js';
 import { createOpenAiClient } from './llm-clients/openai.client.js';
 import { createOpenAiResponsesClient } from './llm-clients/openai-responses.client.js';
-import { LlmStreamTimeoutError, SALVAGE_STEP_TIMEOUT_MS } from './llm-clients/http.js';
+import {
+  hasReasoningRepetition,
+  LlmStreamTimeoutError,
+  SALVAGE_STEP_TIMEOUT_MS,
+} from './llm-clients/http.js';
 import { llmFormatError, parseWithSchema } from './json-repair.js';
 import type {
   AgentInternalEvent,
@@ -183,7 +187,7 @@ async function executeToolCallsParallel(
 export const DEFAULT_TOOL_STEP_MAX_TOKENS = 16_384;
 export const DEFAULT_FINAL_STEP_MAX_TOKENS = 24_576;
 export const DEFAULT_SALVAGE_MAX_TOKENS = 16_384;
-export const DEFAULT_SALVAGE_REASONING_MAX_CHARS = 20_000;
+export const DEFAULT_SALVAGE_REASONING_MAX_CHARS = 32_000;
 export const MAX_SHARED_TOOL_CACHE_ENTRIES = 300;
 
 export interface ErrorWithReviewTrace extends Error {
@@ -291,13 +295,18 @@ export async function runStructuredAgentLoop<T>(
   // 仅在显式要求时启用 json_object（GLM/DeepSeek/vLLM 等推理模型开启 response_format 易出现 content 为空或截断）
   const allowJsonMode = opts.jsonMode === true;
   const toolCache = opts.sharedToolCache ?? new Map<string, Promise<string>>();
-  // 仅当 Provider 显式配置了 reasoningEffort 时才向网关透传（避免未知参数导致 400）
-  const effectiveReasoningEffort = provider.reasoningEffort
-    ? (opts.reasoningEffort ?? provider.reasoningEffort)
-    : undefined;
-  const effectiveSalvageReasoningEffort = provider.reasoningEffort
-    ? (opts.salvageReasoningEffort ?? 'low')
-    : undefined;
+  // OpenAI / Responses 支持按任务直接透传 reasoning_effort（如 fast/triage/salvage 传 'low'，
+  // 避免 GLM-5.3-Flash 等默认 max 思考模型超长空转；不支持的网关会在 400 时自动剥离并缓存）。
+  // Anthropic 传入 reasoningEffort 会显式开启 thinking，故普通轮仅在 Provider 配置时启用，salvage 显式禁用。
+  const isAnthropic = provider.protocol === 'anthropic';
+  const effectiveReasoningEffort = isAnthropic
+    ? provider.reasoningEffort
+      ? (opts.reasoningEffort ?? provider.reasoningEffort)
+      : undefined
+    : (opts.reasoningEffort ?? provider.reasoningEffort ?? undefined);
+  const effectiveSalvageReasoningEffort = isAnthropic
+    ? undefined
+    : (opts.salvageReasoningEffort ?? 'low');
   const effectiveSalvageReasoningMaxChars = opts.salvageReasoningMaxChars ?? DEFAULT_SALVAGE_REASONING_MAX_CHARS;
   const effectiveSalvageTimeoutMs = opts.salvageTimeoutMs ?? SALVAGE_STEP_TIMEOUT_MS;
   const startedAt = Date.now();
@@ -358,7 +367,7 @@ export async function runStructuredAgentLoop<T>(
       onReasoningDelta: (delta: string) => {
         stepChars += delta.length;
         lastStepChars = Math.max(lastStepChars, stepChars);
-        currentStepReasoning = `${currentStepReasoning}${delta}`.slice(-1_200);
+        currentStepReasoning = `${currentStepReasoning}${delta}`.slice(-2_400);
         lastStepReasoning = currentStepReasoning;
         reasoningBuf += delta;
         flushReasoning(false);
@@ -415,9 +424,19 @@ export async function runStructuredAgentLoop<T>(
         : `${labelPrefix}${reasonLabelEn[reason]}; forcing concise JSON finalization from gathered evidence...`,
       ...(opts.filePaths ? { filePaths: opts.filePaths } : {}),
     });
+    const priorNotesRaw = reason === 'timeout' ? lastStepReasoning.trim() : '';
+    const priorNotes =
+      priorNotesRaw.length >= 200 && !hasReasoningRepetition(priorNotesRaw)
+        ? priorNotesRaw.slice(-1_800)
+        : '';
+    const priorNotesBlock = priorNotes
+      ? isZh
+        ? `\n\n参考上一轮中断前的末尾分析摘录（请勿从零重复推导，直接基于以下已有结论与上方代码输出最终 JSON）：\n---\n${priorNotes}\n---`
+        : `\n\nExcerpt of your concluding analysis right before timeout (do NOT re-derive from scratch; synthesize directly into final JSON):\n---\n${priorNotes}\n---`
+      : '';
     const salvagePrompt = isZh
-      ? `上一轮因${reasonLabelZh[reason]}未能输出最终结果。请跳过冗长推导与重复验算，仅基于上下文与已获取的代码证据，立即直接输出精简且闭合的纯 JSON，不要附加额外解释文字。`
-      : `The previous step failed (${reasonLabelEn[reason]}) before emitting the final output. Skip lengthy re-derivation and immediately output concise, valid raw JSON matching the required schema based strictly on the existing context and gathered evidence.`;
+      ? `上一轮因${reasonLabelZh[reason]}未能输出最终结果。请跳过冗长推导与重复验算，仅基于上下文与已获取的代码证据，立即直接输出精简且闭合的纯 JSON，不要附加额外解释文字。${priorNotesBlock}`
+      : `The previous step failed (${reasonLabelEn[reason]}) before emitting the final output. Skip lengthy re-derivation and immediately output concise, valid raw JSON matching the required schema based strictly on the existing context and gathered evidence.${priorNotesBlock}`;
     const cb = makeStreamCallbacks(stepsUsed);
     try {
       const res = await client.complete({
@@ -433,6 +452,7 @@ export async function runStructuredAgentLoop<T>(
         stepTimeoutMs: effectiveSalvageTimeoutMs,
         reasoningMaxChars: effectiveSalvageReasoningMaxChars,
         reasoningEffort: effectiveSalvageReasoningEffort,
+        disableThinking: true,
         extraHeaders: provider.extraHeaders,
         signal,
         onReasoningDelta: cb.onReasoningDelta,
@@ -660,6 +680,7 @@ export async function runStructuredAgentLoop<T>(
           stepTimeoutMs: effectiveSalvageTimeoutMs,
           reasoningMaxChars: effectiveSalvageReasoningMaxChars,
           reasoningEffort: effectiveSalvageReasoningEffort,
+          disableThinking: true,
           extraHeaders: provider.extraHeaders,
           signal,
           onReasoningDelta: repairCb.onReasoningDelta,
@@ -703,7 +724,7 @@ export async function runStructuredAgentLoop<T>(
       steps: stepsUsed,
       durationMs: Math.max(0, Date.now() - startedAt),
       toolCalls: recordedToolCalls,
-      ...(latestStepReasoning ? { thinkingPreview: latestStepReasoning } : {}),
+      ...(latestStepReasoning ? { thinkingPreview: latestStepReasoning.slice(-1_200) } : {}),
     },
   };
 }

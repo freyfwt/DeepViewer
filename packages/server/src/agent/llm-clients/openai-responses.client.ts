@@ -100,6 +100,14 @@ export function fromResponsesBody(json: ResponsesApiResponse): LlmStepResult {
   };
 }
 
+const unsupportedResponsesEffortCache = new Set<string>();
+
+function markResponsesEffortUnsupported(key: string): void {
+  if (!key) return;
+  if (unsupportedResponsesEffortCache.size >= 200) unsupportedResponsesEffortCache.clear();
+  unsupportedResponsesEffortCache.add(key);
+}
+
 export function createOpenAiResponsesClient(): LlmClient {
   const maxTokensFallbackCache = new Map<string, number | 'omit'>();
 
@@ -108,6 +116,9 @@ export function createOpenAiResponsesClient(): LlmClient {
       const url = `${opts.baseUrl.replace(/\/+$/, '')}/responses`;
       const { instructions, input } = toResponsesInput(opts.messages);
       const cacheKey = `${opts.baseUrl}::${opts.model}::${opts.maxTokens}`;
+      const effortCacheKey = opts.reasoningEffort
+        ? `${opts.baseUrl}::${opts.model}::${opts.reasoningEffort}`
+        : '';
       const cachedLimit = maxTokensFallbackCache.get(cacheKey);
       const body: Record<string, unknown> = {
         model: opts.model,
@@ -128,7 +139,7 @@ export function createOpenAiResponsesClient(): LlmClient {
           parameters: t.parameters,
         }));
       }
-      if (opts.reasoningEffort) {
+      if (opts.reasoningEffort && !unsupportedResponsesEffortCache.has(effortCacheKey)) {
         body['reasoning'] = { effort: opts.reasoningEffort };
       }
       const streaming = Boolean(opts.stream);
@@ -159,6 +170,7 @@ export function createOpenAiResponsesClient(): LlmClient {
       for (let retry = 0; retry < 3 && !res.ok && (res.status === 400 || res.status === 422); retry += 1) {
         const text = await res.text().catch(() => '');
         if (currentBody['reasoning'] && /reasoning|effort|unknown|unsupported|unrecognized|invalid/i.test(text)) {
+          markResponsesEffortUnsupported(effortCacheKey);
           const next = { ...currentBody };
           delete next['reasoning'];
           currentBody = next;

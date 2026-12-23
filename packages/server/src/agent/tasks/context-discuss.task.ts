@@ -2,6 +2,7 @@ import type { DiffFile, SuggestedComment } from '@deepviewer/shared';
 import { SuggestedCommentSchema } from '@deepviewer/shared';
 import type { AgentInternalEvent, AgentTaskInput, ResolvedProviderConfig } from '../types.js';
 import { runStreamingToolLoop, createLlmClientFor } from '../builtin.provider.js';
+import { runCliStreamingTask } from '../cli/cli-executor.js';
 import { createToolExecutor, describeLegalLines } from '../tools.js';
 import { buildLanguagePolicyBlock, composeSystemPrompt, resolveAiLanguages } from '../prompt-composer.js';
 
@@ -148,26 +149,41 @@ ${userMessage}`;
   const messages = history.map((m) => ({ role: m.role, content: m.content }));
   messages.push({ role: 'user', content: user });
 
-  const result = await runStreamingToolLoop({
-    client: createLlmClientFor(providerConfig.protocol),
-    provider: providerConfig,
-    systemPrompt: system,
-    messages,
-    tools: executor.specs,
-    executeTool: (name, argsJson, sig) => executor.execute(name, argsJson, sig),
-    signal,
-    maxToolSteps: providerConfig.maxToolSteps,
-    uiLang,
-    onEvent: async (event) => {
-      if (
-        event.type === 'tool_call' ||
-        event.type === 'text_delta' ||
-        event.type === 'reasoning_delta'
-      ) {
-        await emit(event);
-      }
-    },
-  });
+  const result =
+    providerConfig.kind === 'cli_agent'
+      ? await runCliStreamingTask({
+          provider: providerConfig,
+          ctx,
+          systemPrompt: system,
+          messages,
+          uiLang,
+          signal,
+          onEvent: async (event) => {
+            if (event.type === 'tool_call' || event.type === 'text_delta' || event.type === 'reasoning_delta') {
+              await emit(event);
+            }
+          },
+        })
+      : await runStreamingToolLoop({
+          client: createLlmClientFor(providerConfig.protocol),
+          provider: providerConfig,
+          systemPrompt: system,
+          messages,
+          tools: executor.specs,
+          executeTool: (name, argsJson, sig) => executor.execute(name, argsJson, sig),
+          signal,
+          maxToolSteps: providerConfig.maxToolSteps,
+          uiLang,
+          onEvent: async (event) => {
+            if (
+              event.type === 'tool_call' ||
+              event.type === 'text_delta' ||
+              event.type === 'reasoning_delta'
+            ) {
+              await emit(event);
+            }
+          },
+        });
 
   const suggestedComment = parseSuggestedComment(result.content);
   await emit({

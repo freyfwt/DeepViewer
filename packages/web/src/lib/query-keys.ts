@@ -4,6 +4,7 @@ export const qk = {
   authStatus: ['auth-status'] as const,
   cacheStats: ['cache-stats'] as const,
   providers: ['providers'] as const,
+  cliDetect: ['providers-cli-detect'] as const,
   repos: ['repos'] as const,
   analyzedPrs: (repoId?: string) => ['analyzed-prs', repoId ?? 'all'] as const,
   repoPrs: (repoId: string, state: string, filters: unknown) =>

@@ -22,12 +22,9 @@ import type {
   AiOutputLang,
   AppSettings,
   AgentProviderConfig,
-  LlmProtocol,
-  ReasoningEffort,
   ReviewMode,
   ThinkingLang,
   UiLang,
-  UpsertProviderInput,
   UpdateSettingsInput,
 } from '@deepviewer/shared';
 import {
@@ -39,6 +36,12 @@ import {
 import { api, ApiError, apiPost, apiPut, apiDelete } from '../lib/api.js';
 import { qk } from '../lib/query-keys.js';
 import { useI18n } from '../i18n/index.js';
+import {
+  CLI_ENGINE_LABELS,
+  PROTOCOL_LABELS,
+  ProviderEditorModal,
+  formatProviderOptionLabel,
+} from '../components/settings/ProviderEditorModal.js';
 
 type TabKey = 'github' | 'cache' | 'providers' | 'prompts';
 type ToastFn = (type: 'success' | 'error', text: string) => void;
@@ -719,12 +722,6 @@ function CacheTab({ onToast }: { onToast: ToastFn }) {
 
 // ---------- Tab 3: AI Models & Agent ----------
 
-const PROTOCOL_LABELS: Record<LlmProtocol, { option: string; badge: string }> = {
-  openai: { option: 'OpenAI Chat Completions (/chat/completions)', badge: 'Chat Completions' },
-  openai_responses: { option: 'OpenAI Responses (/responses)', badge: 'Responses API' },
-  anthropic: { option: 'Anthropic Messages (/v1/messages)', badge: 'Anthropic Messages' },
-};
-
 function ProvidersTab({ onToast }: { onToast: ToastFn }) {
   const { tr } = useI18n();
   const queryClient = useQueryClient();
@@ -790,7 +787,7 @@ function ProvidersTab({ onToast }: { onToast: ToastFn }) {
               <option value="">{tr('Not assigned', '未指定')}</option>
               {providers.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.name} ({p.model})
+                  {formatProviderOptionLabel(p)}
                 </option>
               ))}
             </select>
@@ -815,7 +812,7 @@ function ProvidersTab({ onToast }: { onToast: ToastFn }) {
               <option value="">{tr('Not assigned', '未指定')}</option>
               {providers.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.name} ({p.model})
+                  {formatProviderOptionLabel(p)}
                 </option>
               ))}
             </select>
@@ -927,15 +924,25 @@ function ProvidersTab({ onToast }: { onToast: ToastFn }) {
               <div className="min-w-0">
                 <p className="flex items-center gap-2 text-sm text-slate-200">
                   {p.name}
-                  <span className="rounded bg-[#1f2b45] px-1.5 py-0.5 text-[11px] text-[#8db2ff]">
-                    {PROTOCOL_LABELS[p.protocol]?.badge ?? p.protocol}
-                  </span>
-                  {!p.hasApiKey && (
-                    <span className="text-[11px] text-amber-400">{tr('No API Key', '未配置 Key')}</span>
+                  {p.kind === 'cli_agent' ? (
+                    <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] text-emerald-300">
+                      {p.cliConfig ? CLI_ENGINE_LABELS[p.cliConfig.engine]?.badge ?? p.cliConfig.engine : 'CLI Agent'}
+                    </span>
+                  ) : (
+                    <>
+                      <span className="rounded bg-[#1f2b45] px-1.5 py-0.5 text-[11px] text-[#8db2ff]">
+                        {PROTOCOL_LABELS[p.protocol]?.badge ?? p.protocol}
+                      </span>
+                      {!p.hasApiKey && (
+                        <span className="text-[11px] text-amber-400">{tr('No API Key', '未配置 Key')}</span>
+                      )}
+                    </>
                   )}
                 </p>
                 <p className="mono mt-0.5 truncate text-xs text-slate-500">
-                  {p.baseUrl} · {p.model} · temp {p.temperature} · maxToolSteps {p.maxToolSteps}
+                  {p.kind === 'cli_agent'
+                    ? `${p.model || tr('CLI default model', 'CLI 默认模型')}${p.reasoningEffort ? ` · effort ${p.reasoningEffort}` : ''} · timeout ${p.cliConfig?.timeoutSec ?? 300}s · ${tr('whole-PR delegation', '整 PR 单次委派')}`
+                    : `${p.baseUrl} · ${p.model} · temp ${p.temperature} · maxToolSteps ${p.maxToolSteps}`}
                 </p>
                 {result && (
                   <p className={`mt-0.5 text-xs ${result.ok ? 'text-emerald-500' : 'text-red-400'}`}>
@@ -991,191 +998,6 @@ function ProvidersTab({ onToast }: { onToast: ToastFn }) {
           }}
         />
       )}
-    </div>
-  );
-}
-
-function ProviderEditorModal({ provider, onClose }: { provider: AgentProviderConfig | null; onClose: () => void }) {
-  const { tr } = useI18n();
-  const queryClient = useQueryClient();
-  const [form, setForm] = useState({
-    name: provider?.name ?? '',
-    protocol: provider?.protocol ?? 'openai',
-    baseUrl: provider?.baseUrl ?? 'https://api.openai.com/v1',
-    model: provider?.model ?? '',
-    apiKey: '',
-    temperature: provider?.temperature ?? 0.2,
-    maxToolSteps: provider?.maxToolSteps ?? 25,
-    maxTokens: provider?.maxTokens ?? 65536,
-    reasoningEffort: (provider?.reasoningEffort ?? '') as ReasoningEffort | '',
-  });
-  const [error, setError] = useState<string | null>(null);
-
-  const save = useMutation({
-    mutationFn: async () => {
-      const payload: Partial<UpsertProviderInput> = {
-        name: form.name,
-        protocol: form.protocol as LlmProtocol,
-        baseUrl: form.baseUrl,
-        model: form.model,
-        temperature: form.temperature,
-        maxToolSteps: form.maxToolSteps,
-        maxTokens: form.maxTokens,
-        reasoningEffort: form.reasoningEffort ? (form.reasoningEffort as ReasoningEffort) : null,
-      };
-      if (form.apiKey.trim()) payload['apiKey'] = form.apiKey.trim();
-      if (provider) {
-        return apiPut<AgentProviderConfig>(`/api/providers/${provider.id}`, payload);
-      }
-      return apiPost<AgentProviderConfig>('/api/providers', payload);
-    },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: qk.providers });
-      void queryClient.invalidateQueries({ queryKey: qk.settings });
-      onClose();
-    },
-    onError: (err: Error) => setError(err.message),
-  });
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" onClick={onClose}>
-      <div
-        className="w-[520px] rounded-lg border border-[#2a3247] bg-[#141926] p-5 shadow-xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <h3 className="mb-4 text-[15px] font-semibold">
-          {provider ? tr('Edit Provider', '编辑 Provider') : tr('Add Provider', '新增 Provider')}
-        </h3>
-        <div className="space-y-3 text-[13px]">
-          <div className="grid grid-cols-2 gap-3">
-            <label className="text-xs text-slate-400">
-              {tr('Name', '名称')}
-              <input
-                value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
-                className="mt-1 w-full rounded-md border border-[#2a3247] bg-[#0f1420] px-3 py-2 text-sm text-slate-200"
-              />
-            </label>
-            <label className="text-xs text-slate-400">
-              {tr('Protocol', '协议')}
-              <select
-                value={form.protocol}
-                onChange={(e) => setForm({ ...form, protocol: e.target.value as LlmProtocol })}
-                className="mt-1 w-full rounded-md border border-[#2a3247] bg-[#0f1420] px-2 py-2 text-sm text-slate-200"
-              >
-                <option value="openai">{PROTOCOL_LABELS.openai.option}</option>
-                <option value="openai_responses">{PROTOCOL_LABELS.openai_responses.option}</option>
-                <option value="anthropic">{PROTOCOL_LABELS.anthropic.option}</option>
-              </select>
-            </label>
-          </div>
-          <label className="block text-xs text-slate-400">
-            Base URL
-            <input
-              value={form.baseUrl}
-              onChange={(e) => setForm({ ...form, baseUrl: e.target.value })}
-              placeholder="https://api.openai.com/v1"
-              className="mono mt-1 w-full rounded-md border border-[#2a3247] bg-[#0f1420] px-3 py-2 text-sm text-slate-200"
-            />
-          </label>
-          <div className="grid grid-cols-2 gap-3">
-            <label className="text-xs text-slate-400">
-              {tr('Model', '模型')}
-              <input
-                value={form.model}
-                onChange={(e) => setForm({ ...form, model: e.target.value })}
-                placeholder="gpt-4o / claude-sonnet-4 / qwen3"
-                className="mono mt-1 w-full rounded-md border border-[#2a3247] bg-[#0f1420] px-3 py-2 text-sm text-slate-200"
-              />
-            </label>
-            <label className="text-xs text-slate-400">
-              API Key{' '}
-              {provider && (
-                <span className="text-slate-600">{tr('(leave blank to keep existing)', '（留空保留旧值）')}</span>
-              )}
-              <input
-                type="password"
-                value={form.apiKey}
-                onChange={(e) => setForm({ ...form, apiKey: e.target.value })}
-                placeholder={
-                  provider?.hasApiKey
-                    ? tr('Saved', '已保存')
-                    : tr('sk-… (use "ollama" for local Ollama)', 'sk-…（本地 Ollama 可填 ollama）')
-                }
-                className="mt-1 w-full rounded-md border border-[#2a3247] bg-[#0f1420] px-3 py-2 text-sm text-slate-200"
-              />
-            </label>
-          </div>
-          <div className="grid grid-cols-3 gap-3">
-            <label className="text-xs text-slate-400">
-              {tr('Temperature', '温度')}
-              <input
-                type="number"
-                step="0.1"
-                min={0}
-                max={2}
-                value={form.temperature}
-                onChange={(e) => setForm({ ...form, temperature: Number(e.target.value) })}
-                className="mt-1 w-full rounded-md border border-[#2a3247] bg-[#0f1420] px-3 py-2 text-sm text-slate-200"
-              />
-            </label>
-            <label className="text-xs text-slate-400">
-              {tr('Max Tool Steps', '最大工具步数')}
-              <input
-                type="number"
-                min={1}
-                max={60}
-                value={form.maxToolSteps}
-                onChange={(e) => setForm({ ...form, maxToolSteps: Number(e.target.value) })}
-                className="mt-1 w-full rounded-md border border-[#2a3247] bg-[#0f1420] px-3 py-2 text-sm text-slate-200"
-              />
-            </label>
-            <label className="text-xs text-slate-400">
-              maxTokens
-              <input
-                type="number"
-                min={512}
-                max={1048576}
-                value={form.maxTokens}
-                onChange={(e) => setForm({ ...form, maxTokens: Number(e.target.value) })}
-                className="mt-1 w-full rounded-md border border-[#2a3247] bg-[#0f1420] px-3 py-2 text-sm text-slate-200"
-              />
-            </label>
-          </div>
-          <label className="block text-xs text-slate-400">
-            {tr('Reasoning Effort (Optional)', '推理强度（可选）')}
-            <select
-              value={form.reasoningEffort}
-              onChange={(e) => setForm({ ...form, reasoningEffort: e.target.value as ReasoningEffort | '' })}
-              className="mt-1 w-full rounded-md border border-[#2a3247] bg-[#0f1420] px-2.5 py-2 text-sm text-slate-200"
-            >
-              <option value="">{tr('Default (omit parameter for maximum gateway compatibility)', '默认（不发送该字段，兼容所有网关）')}</option>
-              <option value="low">low</option>
-              <option value="medium">medium</option>
-              <option value="high">high</option>
-            </select>
-            <span className="mt-1 block text-[11px] text-slate-600">
-              {tr(
-                'When set, triage / fast scan / salvage steps automatically downgrade to low to speed up large PR reviews.',
-                '开启后，全局分诊 / 极速扫描 / 兜底收口会自动降档到 low 以大幅加速大 PR 检视。',
-              )}
-            </span>
-          </label>
-        </div>
-        {error && <p className="mt-3 text-xs text-red-400">{error}</p>}
-        <div className="mt-5 flex justify-end gap-2">
-          <button onClick={onClose} className="rounded-md px-3 py-1.5 text-sm text-slate-400 hover:text-slate-200">
-            {tr('Cancel', '取消')}
-          </button>
-          <button
-            onClick={() => save.mutate()}
-            disabled={save.isPending || !form.name || !form.model || !form.baseUrl}
-            className="rounded-md bg-[#3b62d9] px-4 py-1.5 text-sm text-white hover:bg-[#4a72e8] disabled:opacity-50"
-          >
-            {save.isPending ? tr('Saving...', '保存中...') : tr('Save', '保存')}
-          </button>
-        </div>
-      </div>
     </div>
   );
 }

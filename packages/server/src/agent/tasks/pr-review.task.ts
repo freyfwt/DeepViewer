@@ -36,8 +36,9 @@ export const LARGE_FILE_PREVIEW_CHARS = 6_000;
 
 export const FAST_BATCH_DIFF_BUDGET = 28_000;
 export const FAST_BATCH_MAX_FILES = 8;
-export const FAST_STEP_TIMEOUT_MS = 90_000;
-export const FAST_REASONING_MAX_CHARS = 24_000;
+export const FAST_STEP_TIMEOUT_MS = 150_000;
+export const FAST_REASONING_MAX_CHARS = 32_000;
+export const SINGLE_FILE_HUNK_FALLBACK_THRESHOLD = 8_000;
 
 export const DEEP_REASONING_MAX_CHARS = 48_000;
 export const FOCUSED_STAT_BUDGET_CHARS = 20_000;
@@ -257,7 +258,7 @@ function isBisectableFailure(err: unknown): boolean {
   return /runaway reasoning|timed out|max_tokens|LLM_FORMAT_ERROR|truncated|did not produce final JSON/i.test(msg);
 }
 
-function formatRemoteComments(
+export function formatRemoteComments(
   remoteComments: Extract<AgentTaskInput, { kind: 'pr_review' }>['remoteComments'],
   isZh: boolean,
 ): string {
@@ -297,7 +298,8 @@ function buildReviewSystemPrompt(opts: {
 - Report only real defects backed by concrete code evidence (logic bugs, regressions, security vulnerabilities, contract/type breaks, concurrency or resource leaks, missing error handling).
 - Ignore pure formatting or naming style preferences; avoid speculative "what if" claims without a concrete trigger.
 - Emit at most 1 concise comment per distinct issue; if using a \`\`\`suggestion block, include only the minimal replacement code without explanatory comments inside the block.
-- Surrounding context or hunk index is provided below: if sufficient, output raw JSON directly in one step; if you need to inspect large-file hunks or cross-file callers/definitions, call read-only tools in parallel within one round.`;
+- Surrounding context or hunk index is provided below: if sufficient, output raw JSON directly in one step; if you need to inspect large-file hunks or cross-file callers/definitions, call read-only tools in parallel within one round instead of speculating at length in a single turn.
+- Keep reasoning focused and decisive: verify invariants concisely and emit tool calls or final JSON promptly rather than exhaustively re-deriving every line.`;
 
   return composeSystemPrompt({
     roleAndRules: `${customPrompt}${guidelineSection}`,
@@ -324,7 +326,7 @@ Strict line number rule: startLine/endLine must fall strictly within the legal l
   });
 }
 
-async function emitValidatedComments(opts: {
+export async function emitValidatedComments(opts: {
   ctx: Extract<AgentTaskInput, { kind: 'pr_review' }>['ctx'];
   allowedFilePaths?: Set<string>;
   comments: Array<{
@@ -805,10 +807,15 @@ ${remoteCommentText}`;
       if (signal.aborted) return;
 
       // 自动二分重试（Auto-Bisect）：避免 1 个复杂文件拖死同批其他正常文件
-      // 极速批最多 8 个文件，失败时只拆分仍失败的子批，直到单文件。深审仍只重试一次。
-      const canRetry = isFast ? job.files.length > 1 : retryDepth === 0;
-      if (canRetry && isBisectableFailure(err)) {
-        if (job.files.length >= 2) {
+      // 极速批最多 8 个文件，失败时只拆分仍失败的子批，直到单文件；大体积单文件（含极速批）失败时降级到 Hunk 按需深审模式。
+      const canBisect = isFast ? job.files.length > 1 : retryDepth === 0 && job.files.length >= 2;
+      const canHunkFallback =
+        job.files.length === 1 &&
+        !job.useOnDemandDiff &&
+        estimateFileDiffChars(job.files[0]!) > SINGLE_FILE_HUNK_FALLBACK_THRESHOLD &&
+        (isFast || retryDepth === 0);
+      if ((canBisect || canHunkFallback) && isBisectableFailure(err)) {
+        if (canBisect && job.files.length >= 2) {
           const mid = Math.ceil(job.files.length / 2);
           const leftFiles = job.files.slice(0, mid);
           const rightFiles = job.files.slice(mid);
@@ -834,7 +841,7 @@ ${remoteCommentText}`;
           );
           return;
         }
-        if (job.files.length === 1 && !job.useOnDemandDiff && estimateFileDiffChars(job.files[0]!) > 8_000) {
+        if (canHunkFallback) {
           await emit({
             type: 'progress',
             stage: 'review',
@@ -845,7 +852,7 @@ ${remoteCommentText}`;
               : `${batchLabel} large single-file diff failed; retrying in on-demand hunk mode...`,
             filePaths: batchFilePaths,
           });
-          await executeSingleJob({ ...job, useOnDemandDiff: true }, `${batchLabel}-hunk`, 1);
+          await executeSingleJob({ ...job, tier: 'deep', useOnDemandDiff: true }, `${batchLabel}-hunk`, 1);
           return;
         }
       }

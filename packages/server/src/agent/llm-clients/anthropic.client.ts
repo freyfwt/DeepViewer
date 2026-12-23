@@ -138,7 +138,7 @@ export function createAnthropicClient(): LlmClient {
       const streaming = Boolean(opts.stream);
       const cacheKey = `${opts.baseUrl}::${opts.model}::${opts.maxTokens}`;
 
-      const effortBudgetMap = { low: 1024, medium: 4096, high: 10240 } as const;
+      const effortBudgetMap = { low: 1024, medium: 4096, high: 10240, xhigh: 24576 } as const;
       const buildBody = (
         withCacheControl: boolean,
         maxTokensValue: number,
@@ -196,7 +196,7 @@ export function createAnthropicClient(): LlmClient {
         );
 
       let withCacheControl = Boolean(system || (opts.tools && opts.tools.length > 0));
-      let withThinking = Boolean(opts.reasoningEffort);
+      let withThinking = Boolean(opts.reasoningEffort) && !opts.disableThinking;
       let currentMaxTokens = maxTokensFallbackCache.get(cacheKey) ?? opts.maxTokens;
       let res = await doFetch(buildBody(withCacheControl, currentMaxTokens, withThinking));
       for (let retry = 0; retry < 3 && !res.ok && (res.status === 400 || res.status === 422); retry += 1) {

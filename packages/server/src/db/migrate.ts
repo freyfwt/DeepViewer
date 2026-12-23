@@ -25,6 +25,7 @@ export function runMigrations(db: Database.Database): void {
       max_tokens INTEGER NOT NULL DEFAULT 65536,
       reasoning_effort TEXT,
       extra_headers_json TEXT NOT NULL DEFAULT '{}',
+      cli_config_json TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -190,5 +191,8 @@ export function runMigrations(db: Database.Database): void {
   const providerCols = db.prepare('PRAGMA table_info(agent_providers)').all() as Array<{ name: string }>;
   if (!providerCols.some((col) => col.name === 'reasoning_effort')) {
     db.exec('ALTER TABLE agent_providers ADD COLUMN reasoning_effort TEXT');
+  }
+  if (!providerCols.some((col) => col.name === 'cli_config_json')) {
+    db.exec('ALTER TABLE agent_providers ADD COLUMN cli_config_json TEXT');
   }
 }

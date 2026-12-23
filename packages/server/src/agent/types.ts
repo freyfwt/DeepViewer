@@ -166,8 +166,10 @@ export interface LlmRequestOptions {
   idleTimeoutMs?: number;
   /** 纯思考阶段（尚无正文/工具调用）允许的最大字符数，超限触发 runaway_reasoning 早停（0 表示禁用） */
   reasoningMaxChars?: number;
-  /** 可选推理强度提示（仅在 Provider 显式配置了 reasoningEffort 时才透传给上游网关） */
+  /** 可选推理强度提示（OpenAI/Responses 支持按任务透传并在 400 时自动回退缓存；Anthropic 仅在 Provider 显式配置时启用） */
   reasoningEffort?: ReasoningEffort | null;
+  /** 显式要求跳过扩展思考（如 salvage 强制收口；Anthropic 禁用 thinking，OpenAI/Responses 结合低推理强度收敛） */
+  disableThinking?: boolean;
   onDelta?: (delta: string) => void;
   /** 流式收到思考增量时的回调（GLM/DeepSeek reasoning_content、Anthropic thinking、Responses reasoning） */
   onReasoningDelta?: (delta: string) => void;

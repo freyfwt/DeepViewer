@@ -3,18 +3,20 @@ import { AppError } from '../errors.js';
 import type { AgentProvider } from './types.js';
 import type { AgentProviderKind } from '@deepviewer/shared';
 import { builtinLlmAgentProvider } from './builtin.provider.js';
+import { cliAgentProvider } from './cli.provider.js';
 
-/** 按 providerConfig.kind 分发；http_agent / cli_agent 为 v0.2 预留占位 */
+/** 按 providerConfig.kind 分发；http_agent 为 v0.2 预留占位 */
 export function getAgentProvider(kind: AgentProviderKind): AgentProvider {
   switch (kind) {
     case 'builtin_llm':
       return builtinLlmAgentProvider;
-    case 'http_agent':
     case 'cli_agent':
+      return cliAgentProvider;
+    case 'http_agent':
       throw new AppError(
         400,
         'NOT_IMPLEMENTED',
-        `Agent type "${kind}" will be supported in v0.2. Please use the built-in LLM agent (builtin_llm) for now.`,
+        `Agent type "${kind}" will be supported in v0.2. Please use builtin_llm or cli_agent for now.`,
       );
     default: {
       const exhaustive: never = kind;

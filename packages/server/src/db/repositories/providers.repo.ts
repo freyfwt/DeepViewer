@@ -21,6 +21,7 @@ interface ProviderRow {
   maxTokens: number;
   reasoningEffort: string | null;
   extraHeadersJson: string;
+  cliConfigJson: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -35,6 +36,14 @@ function toConfig(row: ProviderRow): AgentProviderConfig {
   } catch {
     // 保持空对象
   }
+  let cliConfig: unknown = null;
+  if (row.cliConfigJson) {
+    try {
+      cliConfig = JSON.parse(row.cliConfigJson);
+    } catch {
+      cliConfig = null;
+    }
+  }
   return AgentProviderConfigSchema.parse({
     id: row.id,
     name: row.name,
@@ -48,6 +57,7 @@ function toConfig(row: ProviderRow): AgentProviderConfig {
     maxTokens: row.maxTokens,
     reasoningEffort: row.reasoningEffort ?? null,
     extraHeaders,
+    cliConfig,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   });
@@ -84,7 +94,7 @@ export function resolveProviderWithKey(id: string): {
   };
 }
 
-export function createProvider(input: UpsertProviderInput & { apiKey: string }): AgentProviderConfig {
+export function createProvider(input: UpsertProviderInput & { apiKey?: string }): AgentProviderConfig {
   const now = new Date().toISOString();
   const id = nanoid();
   getDb()
@@ -94,14 +104,15 @@ export function createProvider(input: UpsertProviderInput & { apiKey: string }):
       name: input.name,
       kind: input.kind ?? 'builtin_llm',
       protocol: input.protocol ?? 'openai',
-      baseUrl: input.baseUrl,
-      model: input.model,
+      baseUrl: input.baseUrl ?? '',
+      model: input.model ?? '',
       apiKeyEnc: input.apiKey ? encryptSecret(input.apiKey) : null,
       temperature: input.temperature ?? 0.2,
       maxToolSteps: input.maxToolSteps ?? 25,
       maxTokens: input.maxTokens ?? 65536,
       reasoningEffort: input.reasoningEffort ?? null,
       extraHeadersJson: JSON.stringify(input.extraHeaders ?? {}),
+      cliConfigJson: input.cliConfig ? JSON.stringify(input.cliConfig) : null,
       createdAt: now,
       updatedAt: now,
     })
@@ -143,6 +154,12 @@ export function updateProvider(
       maxTokens: patch.maxTokens ?? existing.maxTokens,
       reasoningEffort: patch.reasoningEffort !== undefined ? patch.reasoningEffort : existing.reasoningEffort,
       extraHeadersJson: patch.extraHeaders ? JSON.stringify(patch.extraHeaders) : existing.extraHeadersJson,
+      cliConfigJson:
+        patch.cliConfig !== undefined
+          ? patch.cliConfig
+            ? JSON.stringify(patch.cliConfig)
+            : null
+          : existing.cliConfigJson,
       updatedAt: new Date().toISOString(),
     })
     .where(eq(agentProviders.id, id))

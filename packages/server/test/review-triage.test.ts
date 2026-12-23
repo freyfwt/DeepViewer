@@ -608,4 +608,123 @@ describe('Full PR Review Optimization (Triage, Tiered Execution, Focused Mode)',
       fs.rmSync(tmpDataDir, { recursive: true, force: true });
     }
   });
+
+  it('escalates a failed large single-file fast batch to on-demand hunk mode and sends reasoning_effort=low on fast/salvage', async () => {
+    const bigLine = 'assert validate_plan(cur, plan, experts, nodes) is None  # ' + 'x'.repeat(160);
+    const { tmpRoot, wtDir, bareDir, headSha } = makeTempGitWorkspace({
+      'tests/ut/test_stair.py': Array.from({ length: 80 }, (_, i) => `${bigLine}_${i}`).join('\n') + '\n',
+    });
+    const bigTestFile = makeDiffFile({
+      path: 'tests/ut/test_stair.py',
+      isNonBusiness: true,
+      additions: 80,
+      hunks: [
+        {
+          index: 0,
+          header: '@@ -1,2 +1,80 @@ def test_vectorized_validate_plan():',
+          oldStart: 1,
+          oldLines: 2,
+          newStart: 1,
+          newLines: 80,
+          hunkHash: 'h_big_test',
+          lines: Array.from({ length: 80 }, (_, i) => ({
+            type: 'add' as const,
+            content: `${bigLine}_${i}`,
+            oldLine: null,
+            newLine: i + 1,
+          })),
+        },
+      ],
+      legalRightLines: Array.from({ length: 80 }, (_, i) => i + 1),
+    });
+
+    const origFetch = globalThis.fetch;
+    const recordedBodies: Array<Record<string, unknown>> = [];
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      recordedBodies.push(body);
+      const bodyStr = JSON.stringify(body);
+      // 1) fast 首次与 fast salvage 都模拟长思考撞上限失败
+      if (!bodyStr.includes('HUNK INDEX')) {
+        const hugeThinking = 'Checking every single assertion in detail. '.repeat(1200);
+        const sse = [
+          `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: hugeThinking } }] })}\n\n`,
+          'data: [DONE]\n\n',
+        ].join('');
+        return new Response(sse, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+      }
+      // 2) 降级进入 Hunk 按需模式后正常收敛输出 JSON
+      return sseJson({ comments: [] });
+    }) as typeof fetch;
+
+    const emitted: Array<Record<string, unknown>> = [];
+    try {
+      await runPrReviewTask(
+        makeProviderConfig(),
+        {
+          kind: 'pr_review',
+          ctx: {
+            prMeta: {
+              id: 'pr-fast-hunk',
+              repoId: 'r1',
+              prNumber: 27421,
+              title: 'Vectorize validate_plan',
+              body: '',
+              state: 'open',
+              isDraft: false,
+              author: 'alice',
+              authorAvatarUrl: null,
+              headRef: 'feat',
+              baseRef: 'main',
+              headSha,
+              baseSha: headSha,
+              worktreeHeadSha: headSha,
+              commitsCount: 1,
+              changedFilesCount: 1,
+              additions: 80,
+              deletions: 0,
+              url: 'https://example.com/pr/27421',
+              createdAt: '',
+              updatedAt: '',
+              owner: 'o',
+              repo: 'r',
+            },
+            worktreeDir: wtDir,
+            bareDir,
+            baseSha: headSha,
+            mergeBaseSha: headSha,
+            headSha,
+            diffFiles: [bigTestFile],
+          },
+          targetFiles: [bigTestFile],
+          remoteComments: [],
+          customPrompt: 'Review carefully.',
+          mode: 'smart',
+        },
+        new AbortController().signal,
+        (ev) => {
+          emitted.push(ev as unknown as Record<string, unknown>);
+        },
+      );
+    } finally {
+      globalThis.fetch = origFetch;
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+
+    // 首次 fast 与 salvage 均携带 reasoning_effort: 'low'；第 3 次成功切入 Hunk 按需深审模式
+    expect(recordedBodies.length).toBeGreaterThanOrEqual(3);
+    expect(recordedBodies[0]!['reasoning_effort']).toBe('low');
+    expect(recordedBodies[1]!['reasoning_effort']).toBe('low');
+    const hunkCall = recordedBodies.find((b) => JSON.stringify(b).includes('HUNK INDEX'));
+    expect(hunkCall).toBeDefined();
+    expect(Array.isArray(hunkCall!['tools'])).toBe(true);
+    const payloads = emitted
+      .filter((e) => e['type'] === 'result')
+      .map((e) => e['payload'] as Record<string, unknown>);
+    expect(payloads.some((p) => p['batchFailed'])).toBe(false);
+    const completed = payloads.find((p) => p['batchCompleted']);
+    expect((completed!['batchCompleted'] as { filePaths: string[] }).filePaths).toEqual([
+      'tests/ut/test_stair.py',
+    ]);
+  });
 });

@@ -1,6 +1,8 @@
 import type { UiLang } from '@deepviewer/shared';
 import type { AgentInternalEvent, AgentTaskInput, ResolvedProviderConfig } from '../types.js';
 import { runStructuredAgentLoop, createLlmClientFor } from '../builtin.provider.js';
+import { runCliStructuredTask } from '../cli/cli-executor.js';
+import { PR_SUMMARY_JSON_SCHEMA } from '../cli/schemas.js';
 import { createToolExecutor } from '../tools.js';
 import { buildRepoTreeSummary } from '../context-builder.js';
 import { PrSummaryOutputSchema, type PrSummaryOutput } from '../registry.js';
@@ -142,24 +144,42 @@ ${overview.text || '(No text diff)'}`;
   const scopedTools = overview.truncated ? executor.selectSpecs(['read_file', 'search_code']) : [];
   const maxSteps = overview.truncated ? Math.min(providerConfig.maxToolSteps, 3) : 1;
 
-  const result = await runStructuredAgentLoop({
-    client: createLlmClientFor(providerConfig.protocol),
-    provider: providerConfig,
-    systemPrompt: system,
-    userPrompt: user,
-    tools: scopedTools,
-    maxSteps,
-    taskLabel: isZh ? 'PR 概览摘要' : 'PR Summary',
-    uiLang,
-    executeTool: (name, argsJson, sig) => executor.execute(name, argsJson, sig),
-    schema: PrSummaryOutputSchema,
-    signal,
-    onEvent: async (event) => {
-      if (event.type === 'tool_call' || event.type === 'progress') {
-        await emit(event);
-      }
-    },
-  });
+  const result =
+    providerConfig.kind === 'cli_agent'
+      ? await runCliStructuredTask({
+          provider: providerConfig,
+          ctx,
+          systemPrompt: system,
+          userPrompt: user,
+          schema: PrSummaryOutputSchema,
+          jsonSchema: PR_SUMMARY_JSON_SCHEMA,
+          taskLabel: isZh ? 'PR 概览摘要' : 'PR Summary',
+          uiLang,
+          signal,
+          onEvent: async (event) => {
+            if (event.type === 'tool_call' || event.type === 'progress') {
+              await emit(event);
+            }
+          },
+        })
+      : await runStructuredAgentLoop({
+          client: createLlmClientFor(providerConfig.protocol),
+          provider: providerConfig,
+          systemPrompt: system,
+          userPrompt: user,
+          tools: scopedTools,
+          maxSteps,
+          taskLabel: isZh ? 'PR 概览摘要' : 'PR Summary',
+          uiLang,
+          executeTool: (name, argsJson, sig) => executor.execute(name, argsJson, sig),
+          schema: PrSummaryOutputSchema,
+          signal,
+          onEvent: async (event) => {
+            if (event.type === 'tool_call' || event.type === 'progress') {
+              await emit(event);
+            }
+          },
+        });
 
   const completed = completeReadingOrder({ ...result.data }, input);
   await emit({ type: 'result', payload: completed });

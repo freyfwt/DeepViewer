@@ -1,6 +1,7 @@
 import type { ReviewComment } from '@deepviewer/shared';
 import type { AgentInternalEvent, AgentTaskInput, LlmMessage, ResolvedProviderConfig } from '../types.js';
 import { runStreamingToolLoop, createLlmClientFor } from '../builtin.provider.js';
+import { runCliStreamingTask } from '../cli/cli-executor.js';
 import { buildLanguagePolicyBlock, composeSystemPrompt, resolveAiLanguages } from '../prompt-composer.js';
 
 export type ReviewEventType = 'COMMENT' | 'APPROVE' | 'REQUEST_CHANGES' | 'PENDING_DRAFT';
@@ -99,20 +100,33 @@ ${commentList}`;
       messages.push({ role: 'user', content: `${contextHeader}\n\n${instructionHeader}\n${instruction.trim()}` });
     }
 
-    const result = await runStreamingToolLoop({
-      client: createLlmClientFor(providerConfig.protocol),
-      provider: providerConfig,
-      systemPrompt: system,
-      messages,
-      tools: [],
-      executeTool: async () => '',
-      signal,
-      maxToolSteps: 1,
-      uiLang,
-      onEvent: async (event) => {
-        if (event.type === 'text_delta') await emit(event);
-      },
-    });
+    const result =
+      providerConfig.kind === 'cli_agent'
+        ? await runCliStreamingTask({
+            provider: providerConfig,
+            ctx,
+            systemPrompt: system,
+            messages,
+            uiLang,
+            signal,
+            onEvent: async (event) => {
+              if (event.type === 'text_delta') await emit(event);
+            },
+          })
+        : await runStreamingToolLoop({
+            client: createLlmClientFor(providerConfig.protocol),
+            provider: providerConfig,
+            systemPrompt: system,
+            messages,
+            tools: [],
+            executeTool: async () => '',
+            signal,
+            maxToolSteps: 1,
+            uiLang,
+            onEvent: async (event) => {
+              if (event.type === 'text_delta') await emit(event);
+            },
+          });
 
     const suggestedRevision = parseSummarySuggestedRevision(result.content);
     await emit({
@@ -156,20 +170,33 @@ ${commentList}
 
 Based on the intended review verdict above, output the Markdown review summary body directly following the Language Policy.`;
 
-  const result = await runStreamingToolLoop({
-    client: createLlmClientFor(providerConfig.protocol),
-    provider: providerConfig,
-    systemPrompt,
-    messages: [{ role: 'user', content: user }],
-    tools: [],
-    executeTool: async () => '',
-    signal,
-    maxToolSteps: 1,
-    uiLang,
-    onEvent: async (event) => {
-      if (event.type === 'text_delta') await emit(event);
-    },
-  });
+  const result =
+    providerConfig.kind === 'cli_agent'
+      ? await runCliStreamingTask({
+          provider: providerConfig,
+          ctx,
+          systemPrompt: systemPrompt,
+          messages: [{ role: 'user', content: user }],
+          uiLang,
+          signal,
+          onEvent: async (event) => {
+            if (event.type === 'text_delta') await emit(event);
+          },
+        })
+      : await runStreamingToolLoop({
+          client: createLlmClientFor(providerConfig.protocol),
+          provider: providerConfig,
+          systemPrompt,
+          messages: [{ role: 'user', content: user }],
+          tools: [],
+          executeTool: async () => '',
+          signal,
+          maxToolSteps: 1,
+          uiLang,
+          onEvent: async (event) => {
+            if (event.type === 'text_delta') await emit(event);
+          },
+        });
 
   await emit({
     type: 'result',

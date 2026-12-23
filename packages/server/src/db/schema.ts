@@ -20,6 +20,7 @@ export const agentProviders = sqliteTable('agent_providers', {
   maxTokens: integer('max_tokens').notNull().default(65536),
   reasoningEffort: text('reasoning_effort'),
   extraHeadersJson: text('extra_headers_json').notNull().default('{}'),
+  cliConfigJson: text('cli_config_json'),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
 });

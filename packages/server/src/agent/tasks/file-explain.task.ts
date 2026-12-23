@@ -2,6 +2,8 @@ import { nanoid } from 'nanoid';
 import type { DiffFile, ExplanationBlock } from '@deepviewer/shared';
 import type { AgentInternalEvent, AgentTaskInput, ResolvedProviderConfig } from '../types.js';
 import { runStructuredAgentLoop, createLlmClientFor } from '../builtin.provider.js';
+import { runCliStructuredTask } from '../cli/cli-executor.js';
+import { BATCH_FILE_EXPLAIN_JSON_SCHEMA, FILE_EXPLAIN_JSON_SCHEMA } from '../cli/schemas.js';
 import { createToolExecutor } from '../tools.js';
 import { buildExpandedFileContext } from '../context-builder.js';
 import { BatchFileExplainOutputSchema, FileExplainOutputSchema } from '../registry.js';
@@ -118,21 +120,38 @@ ${expandedContext ? `\n## Preloaded Local File Context (with line numbers; avoid
   const scopedTools = file.isNonBusiness ? [] : executor.selectSpecs(['read_file', 'search_code', 'git_show_base']);
   const maxSteps = file.isNonBusiness ? 1 : Math.min(providerConfig.maxToolSteps, 3);
 
-  const result = await runStructuredAgentLoop({
-    client: createLlmClientFor(providerConfig.protocol),
-    provider: providerConfig,
-    systemPrompt: system,
-    userPrompt: user,
-    tools: scopedTools,
-    maxSteps,
-    uiLang,
-    executeTool: (name, argsJson, sig) => executor.execute(name, argsJson, sig),
-    schema: FileExplainOutputSchema,
-    signal,
-    onEvent: async (event) => {
-      if (event.type === 'tool_call') await emit(event);
-    },
-  });
+  const result =
+    providerConfig.kind === 'cli_agent'
+      ? await runCliStructuredTask({
+          provider: providerConfig,
+          ctx,
+          systemPrompt: system,
+          userPrompt: user,
+          schema: FileExplainOutputSchema,
+          jsonSchema: FILE_EXPLAIN_JSON_SCHEMA,
+          taskLabel: file.path.split('/').pop() ?? file.path,
+          filePaths: [file.path],
+          uiLang,
+          signal,
+          onEvent: async (event) => {
+            if (event.type === 'tool_call') await emit(event);
+          },
+        })
+      : await runStructuredAgentLoop({
+          client: createLlmClientFor(providerConfig.protocol),
+          provider: providerConfig,
+          systemPrompt: system,
+          userPrompt: user,
+          tools: scopedTools,
+          maxSteps,
+          uiLang,
+          executeTool: (name, argsJson, sig) => executor.execute(name, argsJson, sig),
+          schema: FileExplainOutputSchema,
+          signal,
+          onEvent: async (event) => {
+            if (event.type === 'tool_call') await emit(event);
+          },
+        });
 
   const granularityMode = result.data.granularityMode;
   const blocks: ExplanationBlock[] = result.data.blocks.map((b) => ({
@@ -193,18 +212,30 @@ ${files.map((f) => `- ${f.path} [${f.status}] +${f.additions}/-${f.deletions}`).
 ## File Diffs
 ${diffs}`;
 
-  const result = await runStructuredAgentLoop({
-    client: createLlmClientFor(providerConfig.protocol),
-    provider: providerConfig,
-    systemPrompt: system,
-    userPrompt: user,
-    tools: [],
-    maxSteps: 1,
-    uiLang,
-    executeTool: async () => '',
-    schema: BatchFileExplainOutputSchema,
-    signal,
-  });
+  const result =
+    providerConfig.kind === 'cli_agent'
+      ? await runCliStructuredTask({
+          provider: providerConfig,
+          ctx,
+          systemPrompt: system,
+          userPrompt: user,
+          schema: BatchFileExplainOutputSchema,
+          jsonSchema: BATCH_FILE_EXPLAIN_JSON_SCHEMA,
+          uiLang,
+          signal,
+        })
+      : await runStructuredAgentLoop({
+          client: createLlmClientFor(providerConfig.protocol),
+          provider: providerConfig,
+          systemPrompt: system,
+          userPrompt: user,
+          tools: [],
+          maxSteps: 1,
+          uiLang,
+          executeTool: async () => '',
+          schema: BatchFileExplainOutputSchema,
+          signal,
+        });
 
   const byPath = new Map(result.data.files.map((item) => [item.filePath, item]));
   for (const file of files) {

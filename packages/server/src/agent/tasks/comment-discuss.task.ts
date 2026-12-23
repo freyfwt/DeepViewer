@@ -1,5 +1,6 @@
 import type { AgentInternalEvent, AgentTaskInput, ResolvedProviderConfig } from '../types.js';
 import { runStreamingToolLoop, createLlmClientFor } from '../builtin.provider.js';
+import { runCliStreamingTask } from '../cli/cli-executor.js';
 import { createToolExecutor } from '../tools.js';
 import { buildLanguagePolicyBlock, composeSystemPrompt, resolveAiLanguages } from '../prompt-composer.js';
 
@@ -98,28 +99,43 @@ ${userMessage}`;
   }));
   messages.push({ role: 'user', content: user });
 
-  const result = await runStreamingToolLoop({
-    client: createLlmClientFor(providerConfig.protocol),
-    provider: providerConfig,
-    systemPrompt: system,
-    messages,
-    tools: executor.specs,
-    executeTool: (name, argsJson, sig) => executor.execute(name, argsJson, sig),
-    signal,
-    maxToolSteps: providerConfig.maxToolSteps,
-    uiLang,
-    onEvent: async (event) => {
-      if (event.type === 'tool_call') {
-        await emit({
-          type: 'tool_call',
-          tool: event.tool,
-          summary: event.summary || executor.getLastSummary() || event.tool,
+  const result =
+    providerConfig.kind === 'cli_agent'
+      ? await runCliStreamingTask({
+          provider: providerConfig,
+          ctx,
+          systemPrompt: system,
+          messages,
+          uiLang,
+          signal,
+          onEvent: async (event) => {
+            if (event.type === 'tool_call' || event.type === 'text_delta' || event.type === 'reasoning_delta') {
+              await emit(event);
+            }
+          },
+        })
+      : await runStreamingToolLoop({
+          client: createLlmClientFor(providerConfig.protocol),
+          provider: providerConfig,
+          systemPrompt: system,
+          messages,
+          tools: executor.specs,
+          executeTool: (name, argsJson, sig) => executor.execute(name, argsJson, sig),
+          signal,
+          maxToolSteps: providerConfig.maxToolSteps,
+          uiLang,
+          onEvent: async (event) => {
+            if (event.type === 'tool_call') {
+              await emit({
+                type: 'tool_call',
+                tool: event.tool,
+                summary: event.summary || executor.getLastSummary() || event.tool,
+              });
+            } else if (event.type === 'text_delta' || event.type === 'reasoning_delta') {
+              await emit(event);
+            }
+          },
         });
-      } else if (event.type === 'text_delta' || event.type === 'reasoning_delta') {
-        await emit(event);
-      }
-    },
-  });
 
   const suggestedRevision = parseSuggestedRevision(result.content);
   await emit({

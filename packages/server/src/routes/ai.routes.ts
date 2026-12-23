@@ -306,7 +306,7 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/explain', async (c) => {
             : `Files to explain: ${pending.length}`,
     });
 
-    const limit = pLimit(4);
+    const limit = pLimit(providerConfig.kind === 'cli_agent' ? 2 : 4);
     let completed = 0;
     const totalUsage = { inputTokens: 0, outputTokens: 0 };
     const failures: string[] = [];
@@ -604,6 +604,9 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
     }
 
     // 标记本轮待检视文件为 running 并实时推送
+    const providerModelLabel =
+      providerConfig.model ||
+      (providerConfig.cliConfig ? `${providerConfig.cliConfig.engine}-cli` : providerConfig.name);
     const remainingRunning = new Map<string, DiffFile>();
     for (const file of pendingTargets) {
       remainingRunning.set(file.path, file);
@@ -614,7 +617,7 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
         fileBlobSha: file.fileBlobSha,
         fileHunkHash: file.fileHunkHash,
         status: 'running',
-        model: providerConfig.model,
+        model: providerModelLabel,
         errorMessage: null,
       });
       await emit({ type: 'file_review', taskId, review: runningRow });
@@ -688,7 +691,7 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
                 fileHunkHash: targetFile.fileHunkHash,
                 status: 'completed',
                 commentCount: payload.batchCompleted.countsByFile[fp] ?? 0,
-                model: providerConfig.model,
+                model: providerModelLabel,
                 errorMessage: null,
                 trace: payload.batchCompleted.trace ?? null,
                 tier: payload.batchCompleted.tier ?? 'deep',
@@ -710,7 +713,7 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
                 fileHunkHash: targetFile.fileHunkHash,
                 status: 'skipped',
                 commentCount: 0,
-                model: providerConfig.model,
+                model: providerModelLabel,
                 errorMessage: null,
                 trace: null,
                 tier: payload.batchSkipped.tier ?? 'skip',
@@ -732,7 +735,7 @@ aiRoutes.post('/api/prs/:repoId/:prNumber/review', async (c) => {
                 fileBlobSha: targetFile.fileBlobSha,
                 fileHunkHash: targetFile.fileHunkHash,
                 status: 'failed',
-                model: providerConfig.model,
+                model: providerModelLabel,
                 errorMessage: payload.batchFailed.errorMessage.slice(0, 300),
                 trace: payload.batchFailed.trace ?? null,
                 tier: payload.batchFailed.tier ?? 'deep',

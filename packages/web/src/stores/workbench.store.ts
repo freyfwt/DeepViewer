@@ -58,6 +58,8 @@ interface WorkbenchState {
   fileOrderMode: 'reading_order' | 'file_tree';
   fileDrawerOpen: boolean;
   fileDrawerWidth: number;
+  diffSplitRatio: number;
+  discussionDrawerWidth: number;
   sidebarCollapsed: boolean;
   sidebarWidth: number;
   activeAnchor: ActiveAnchor | null;
@@ -73,6 +75,8 @@ interface WorkbenchState {
   setFileOrderMode: (mode: 'reading_order' | 'file_tree') => void;
   setFileDrawerOpen: (open: boolean) => void;
   setFileDrawerWidth: (width: number) => void;
+  setDiffSplitRatio: (ratio: number) => void;
+  setDiscussionDrawerWidth: (width: number) => void;
   setSidebarWidth: (width: number) => void;
   toggleSidebar: () => void;
   setActiveAnchor: (anchor: ActiveAnchor | null) => void;
@@ -88,7 +92,17 @@ interface WorkbenchState {
 
 const UI_LANG_KEY = 'deepviewer:uiLang';
 const FILE_DRAWER_WIDTH_KEY = 'deepviewer:fileDrawerWidth';
+const DIFF_SPLIT_RATIO_KEY = 'deepviewer:diffSplitRatio';
+const DISCUSSION_DRAWER_WIDTH_KEY = 'deepviewer:discussionDrawerWidth';
 const SIDEBAR_WIDTH_KEY = 'deepviewer:sidebarWidth';
+
+export const DEFAULT_DIFF_SPLIT_RATIO = 0.614;
+export const MIN_DIFF_SPLIT_RATIO = 0.25;
+export const MAX_DIFF_SPLIT_RATIO = 0.8;
+
+export const DEFAULT_DISCUSSION_DRAWER_WIDTH = 460;
+export const MIN_DISCUSSION_DRAWER_WIDTH = 340;
+export const MAX_DISCUSSION_DRAWER_WIDTH = 960;
 
 function syncDocumentLang(lang: UiLang): void {
   try {
@@ -131,6 +145,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set) => ({
   fileOrderMode: 'reading_order',
   fileDrawerOpen: false,
   fileDrawerWidth: loadStoredWidth(FILE_DRAWER_WIDTH_KEY, 340, 260, 760),
+  diffSplitRatio: loadStoredWidth(
+    DIFF_SPLIT_RATIO_KEY,
+    DEFAULT_DIFF_SPLIT_RATIO,
+    MIN_DIFF_SPLIT_RATIO,
+    MAX_DIFF_SPLIT_RATIO,
+  ),
+  discussionDrawerWidth: loadStoredWidth(
+    DISCUSSION_DRAWER_WIDTH_KEY,
+    DEFAULT_DISCUSSION_DRAWER_WIDTH,
+    MIN_DISCUSSION_DRAWER_WIDTH,
+    MAX_DISCUSSION_DRAWER_WIDTH,
+  ),
   sidebarCollapsed: false,
   sidebarWidth: loadStoredWidth(SIDEBAR_WIDTH_KEY, 240, 180, 480),
   activeAnchor: null,
@@ -161,6 +187,30 @@ export const useWorkbenchStore = create<WorkbenchState>((set) => ({
       // ignore
     }
     set({ fileDrawerWidth: clamped });
+  },
+  setDiffSplitRatio: (ratio) => {
+    const clamped = Math.max(
+      MIN_DIFF_SPLIT_RATIO,
+      Math.min(MAX_DIFF_SPLIT_RATIO, Math.round(ratio * 1000) / 1000),
+    );
+    try {
+      localStorage.setItem(DIFF_SPLIT_RATIO_KEY, String(clamped));
+    } catch {
+      // ignore
+    }
+    set({ diffSplitRatio: clamped });
+  },
+  setDiscussionDrawerWidth: (width) => {
+    const clamped = Math.max(
+      MIN_DISCUSSION_DRAWER_WIDTH,
+      Math.min(MAX_DISCUSSION_DRAWER_WIDTH, Math.round(width)),
+    );
+    try {
+      localStorage.setItem(DISCUSSION_DRAWER_WIDTH_KEY, String(clamped));
+    } catch {
+      // ignore
+    }
+    set({ discussionDrawerWidth: clamped });
   },
   setSidebarWidth: (width) => {
     const clamped = Math.max(180, Math.min(480, Math.round(width)));

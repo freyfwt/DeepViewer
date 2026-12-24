@@ -13,9 +13,10 @@ import {
 import type { ContextThreadMsg, ReviewComment, SseEvent, SuggestedComment, TaskTraceEntry } from '@deepviewer/shared';
 import { api, apiPost, consumeSseGet, consumeSsePost } from '../../lib/api.js';
 import { qk } from '../../lib/query-keys.js';
-import type { ActiveContextDiscussion } from '../../stores/workbench.store.js';
+import { useWorkbenchStore, type ActiveContextDiscussion } from '../../stores/workbench.store.js';
 import { Markdown, SEVERITY_META, cn } from '../ui/base.js';
 import { DiscussionStreamBox } from './DiscussionStreamBox.js';
+import { DiscussionDrawerResizeHandle } from './DiscussionDrawerResizeHandle.js';
 import { severityLabel, useI18n } from '../../i18n/index.js';
 
 const STARTER_PROMPTS = {
@@ -51,7 +52,7 @@ const STARTER_PROMPTS = {
 
 /**
  * 导读卡片 & 无问题检视文件的 AI 深度讨论抽屉：
- * 固定定位右侧滑出（460px），支持实时查仓工具调用、多轮持久化对话，
+ * 固定定位右侧滑出（默认 460px，支持拖动左边框调整宽度），支持实时查仓工具调用、多轮持久化对话，
  * 以及将讨论中发现的新问题一键采纳为正式检视意见。
  */
 export function ContextDiscussionDrawer({
@@ -69,6 +70,7 @@ export function ContextDiscussionDrawer({
 }) {
   const { tr } = useI18n();
   const queryClient = useQueryClient();
+  const drawerWidth = useWorkbenchStore((s) => s.discussionDrawerWidth);
   const threadKey = qk.contextThreads(repoId, prNumber, target.targetType, target.targetKey);
   const threadsQuery = useQuery({
     queryKey: threadKey,
@@ -270,7 +272,11 @@ export function ContextDiscussionDrawer({
   };
 
   return (
-    <div className="fixed bottom-0 right-0 top-0 z-40 flex w-[460px] flex-col border-l border-[#2a3247] bg-[#10141d] shadow-2xl">
+    <div
+      style={{ width: drawerWidth, maxWidth: 'calc(100vw - 48px)' }}
+      className="fixed bottom-0 right-0 top-0 z-40 flex flex-col border-l border-[#2a3247] bg-[#10141d] shadow-2xl"
+    >
+      <DiscussionDrawerResizeHandle />
       {/* 顶部：讨论对象摘要 */}
       <div className="shrink-0 border-b border-[#2a3247] p-4">
         <div className="mb-2 flex items-center justify-between">

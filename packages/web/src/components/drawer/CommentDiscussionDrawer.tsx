@@ -6,11 +6,13 @@ import { api, apiPatch, apiPost, consumeSseGet, consumeSsePost } from '../../lib
 import { qk } from '../../lib/query-keys.js';
 import { Markdown, cn } from '../ui/base.js';
 import { DiscussionStreamBox } from './DiscussionStreamBox.js';
+import { DiscussionDrawerResizeHandle } from './DiscussionDrawerResizeHandle.js';
+import { useWorkbenchStore } from '../../stores/workbench.store.js';
 import { useI18n } from '../../i18n/index.js';
 
 /**
  * 单条检视意见的 AI 讨论抽屉：
- * 固定定位右侧滑出（460px），绝不挤压或破坏主画布左右行对齐。
+ * 固定定位右侧滑出（默认 460px，支持拖动左边框调整宽度），绝不挤压或破坏主画布左右行对齐。
  */
 export function CommentDiscussionDrawer({
   repoId,
@@ -27,6 +29,7 @@ export function CommentDiscussionDrawer({
 }) {
   const { tr } = useI18n();
   const queryClient = useQueryClient();
+  const drawerWidth = useWorkbenchStore((s) => s.discussionDrawerWidth);
   const threadsQuery = useQuery({
     queryKey: qk.commentThreads(comment.id),
     queryFn: () => api<CommentThreadMsg[]>(`/api/comments/${comment.id}/threads`),
@@ -194,7 +197,11 @@ export function CommentDiscussionDrawer({
   const hasThreads = threads.length > 0 || streaming !== null;
 
   return (
-    <div className="fixed bottom-0 right-0 top-0 z-40 flex w-[460px] flex-col border-l border-[#2a3247] bg-[#10141d] shadow-2xl">
+    <div
+      style={{ width: drawerWidth, maxWidth: 'calc(100vw - 48px)' }}
+      className="fixed bottom-0 right-0 top-0 z-40 flex flex-col border-l border-[#2a3247] bg-[#10141d] shadow-2xl"
+    >
+      <DiscussionDrawerResizeHandle />
       {/* 顶部：被讨论意见摘要 */}
       <div className="shrink-0 border-b border-[#2a3247] p-4">
         <div className="mb-2 flex items-center justify-between">

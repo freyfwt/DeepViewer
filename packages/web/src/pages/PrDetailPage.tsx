@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
@@ -37,6 +37,9 @@ import { qk } from '../lib/query-keys.js';
 import {
   useWorkbenchStore,
   applyTaskEvent,
+  DEFAULT_DIFF_SPLIT_RATIO,
+  MIN_DIFF_SPLIT_RATIO,
+  MAX_DIFF_SPLIT_RATIO,
   type DraftLineSelection,
   type RunningTask,
 } from '../stores/workbench.store.js';
@@ -1394,6 +1397,11 @@ function FileSection({
   const { lang, tr } = useI18n();
   const activeAnchor = useWorkbenchStore((s) => s.activeAnchor);
   const setActiveAnchor = useWorkbenchStore((s) => s.setActiveAnchor);
+  const diffSplitRatio = useWorkbenchStore((s) => s.diffSplitRatio);
+  const setDiffSplitRatio = useWorkbenchStore((s) => s.setDiffSplitRatio);
+  const splitRef = useRef<HTMLDivElement>(null);
+  const splitResizeCleanupRef = useRef<(() => void) | null>(null);
+  const [splitResizing, setSplitResizing] = useState(false);
   const statusMeta = FILE_STATUS_META[file.status];
   const [fullLines, setFullLines] = useState<string[] | null>(null);
   const [loadingFullLines, setLoadingFullLines] = useState(false);
@@ -1401,6 +1409,47 @@ function FileSection({
   const [expandAll, setExpandAll] = useState(false);
   const [hasPartialExpansion, setHasPartialExpansion] = useState(false);
   const [resetToken, setResetToken] = useState(0);
+
+  useEffect(() => () => {
+    splitResizeCleanupRef.current?.();
+  }, []);
+
+  const startSplitResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const container = splitRef.current;
+    if (!container) return;
+    const rect = container.getBoundingClientRect();
+    const handleWidth = 16;
+    const available = rect.width - handleWidth;
+    if (available <= 0) return;
+
+    splitResizeCleanupRef.current?.();
+    setSplitResizing(true);
+    const prevUserSelect = document.body.style.userSelect;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'col-resize';
+
+    const onMove = (ev: MouseEvent) => {
+      const minLeftPx = 280;
+      const minRightPx = 260;
+      const minRatio = Math.min(0.5, Math.max(MIN_DIFF_SPLIT_RATIO, minLeftPx / available));
+      const maxRatio = Math.max(0.5, Math.min(MAX_DIFF_SPLIT_RATIO, 1 - minRightPx / available));
+      const rawRatio = (ev.clientX - rect.left - handleWidth / 2) / available;
+      setDiffSplitRatio(Math.max(minRatio, Math.min(maxRatio, rawRatio)));
+    };
+    const cleanup = () => {
+      setSplitResizing(false);
+      document.body.style.userSelect = prevUserSelect;
+      document.body.style.cursor = prevCursor;
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', cleanup);
+      splitResizeCleanupRef.current = null;
+    };
+    splitResizeCleanupRef.current = cleanup;
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', cleanup);
+  };
 
   useEffect(() => {
     setFullLines(null);
@@ -1614,33 +1663,64 @@ function FileSection({
       </div>
 
       {!collapsed && (
-        <div className="grid gap-4" style={{ gridTemplateColumns: 'minmax(0, 1.35fr) minmax(360px, 0.85fr)' }}>
+        <div
+          ref={splitRef}
+          className="grid"
+          style={{
+            gridTemplateColumns: `minmax(280px, ${(diffSplitRatio * 100).toFixed(2)}fr) 16px minmax(260px, ${((1 - diffSplitRatio) * 100).toFixed(2)}fr)`,
+          }}
+        >
           {/* 左：代码 Diff */}
-          <DiffViewer
-            file={file}
-            layout={diffLayout}
-            activeAnchor={activeAnchor}
-            remoteComments={remoteComments}
-            onLineSelect={onLineSelect}
-            onCodeLineClick={handleCodeLineClick}
-            fullLines={fullLines}
-            loadingFullLines={loadingFullLines}
-            fullLinesError={fullLinesError}
-            expandAll={expandAll}
-            resetToken={resetToken}
-            onRequestFullLines={() => void ensureFullLines()}
-            onHasPartialExpansionChange={setHasPartialExpansion}
-          />
+          <div className="min-w-0">
+            <DiffViewer
+              file={file}
+              layout={diffLayout}
+              activeAnchor={activeAnchor}
+              remoteComments={remoteComments}
+              onLineSelect={onLineSelect}
+              onCodeLineClick={handleCodeLineClick}
+              fullLines={fullLines}
+              loadingFullLines={loadingFullLines}
+              fullLinesError={fullLinesError}
+              expandAll={expandAll}
+              resetToken={resetToken}
+              onRequestFullLines={() => void ensureFullLines()}
+              onHasPartialExpansionChange={setHasPartialExpansion}
+            />
+          </div>
+          {/* 中间竖直拖动分隔条（双击恢复默认比例） */}
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            title={tr(
+              'Drag to resize Diff and cards width (double-click to reset)',
+              '拖动调整代码 Diff 与右侧卡片宽度比例（双击恢复默认）',
+            )}
+            onMouseDown={startSplitResize}
+            onDoubleClick={() => setDiffSplitRatio(DEFAULT_DIFF_SPLIT_RATIO)}
+            className="group relative flex h-full min-h-[48px] cursor-col-resize select-none justify-center self-stretch"
+          >
+            <div
+              className={cn(
+                'h-full w-0.5 rounded-full transition-colors',
+                splitResizing
+                  ? 'w-1 bg-[#3b62d9]'
+                  : 'bg-[#1e2536] group-hover:w-1 group-hover:bg-[#3b62d9]/70',
+              )}
+            />
+          </div>
           {/* 右：导读与检视堆叠 */}
-          <FileCardsColumn
-            filePath={file.path}
-            explanations={explanations}
-            fileReview={fileReview}
-            comments={comments}
-            onUpdateComment={onUpdateComment}
-            onDeleteComment={onDeleteComment}
-            onReviewFile={onReviewFile}
-          />
+          <div className="min-w-0">
+            <FileCardsColumn
+              filePath={file.path}
+              explanations={explanations}
+              fileReview={fileReview}
+              comments={comments}
+              onUpdateComment={onUpdateComment}
+              onDeleteComment={onDeleteComment}
+              onReviewFile={onReviewFile}
+            />
+          </div>
         </div>
       )}
     </section>

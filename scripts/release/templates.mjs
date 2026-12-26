@@ -235,6 +235,9 @@ function Resolve-NormalizedPath {
   if ([string]::IsNullOrWhiteSpace($trimmed)) {
     throw "Install directory path cannot be empty."
   }
+  if ($trimmed -match '^[A-Za-z]:$') {
+    $trimmed = "$trimmed\\"
+  }
   if (-not [System.IO.Path]::IsPathRooted($trimmed) -and $trimmed -notmatch '^[A-Za-z]:') {
     $trimmed = Join-Path (Get-Location).Path $trimmed
   }
@@ -430,6 +433,9 @@ function Resolve-NormalizedPath {
   if ([string]::IsNullOrWhiteSpace($trimmed)) {
     return $null
   }
+  if ($trimmed -match '^[A-Za-z]:$') {
+    $trimmed = "$trimmed\\"
+  }
   if (-not [System.IO.Path]::IsPathRooted($trimmed) -and $trimmed -notmatch '^[A-Za-z]:') {
     $trimmed = Join-Path (Get-Location).Path $trimmed
   }
@@ -500,8 +506,16 @@ if ($InstallDir -and (Test-Path $InstallDir)) {
     if ($CurrentDir -and ($CurrentDir -ieq $InstallDir -or $CurrentDir.StartsWith("$InstallDir\\", [System.StringComparison]::OrdinalIgnoreCase))) {
       Set-Location $env:TEMP
     }
+    $ProcessDir = Resolve-NormalizedPath ([System.Environment]::CurrentDirectory)
+    if ($ProcessDir -and ($ProcessDir -ieq $InstallDir -or $ProcessDir.StartsWith("$InstallDir\\", [System.StringComparison]::OrdinalIgnoreCase))) {
+      [System.IO.Directory]::SetCurrentDirectory($env:TEMP)
+    }
     Remove-Item -Path $InstallDir -Recurse -Force
-    Write-Host "Removed install directory: $InstallDir"
+    if (Test-Path $InstallDir) {
+      Write-Warning "Could not fully remove install directory '$InstallDir' (a file or folder may still be in use). You may remove it manually."
+    } else {
+      Write-Host "Removed install directory: $InstallDir"
+    }
   }
 }
 

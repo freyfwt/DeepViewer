@@ -39,6 +39,10 @@ describe('Windows release installer templates', () => {
     expect(ps1).toContain('${env:ProgramFiles(x86)}');
     expect(ps1).not.toContain('undefined');
 
+    // Normalizes bare drive letters (including quoted "C:\" -> 'C:"' -> 'C:') to drive root before guard checks
+    expect(ps1).toContain("if ($trimmed -match '^[A-Za-z]:$')");
+    expect(ps1).toContain('$trimmed = "$trimmed\\"');
+
     // Guards against drive roots, protected dirs, installer overlap, and non-empty unrelated folders
     expect(ps1).toContain('Refusing to install directly into a drive root');
     expect(ps1).toContain('Refusing to install directly into protected directory');
@@ -64,10 +68,14 @@ describe('Windows release installer templates', () => {
     expect(readRegIdx).toBeGreaterThan(-1);
     expect(deleteRegIdx).toBeGreaterThan(readRegIdx);
 
-    // Falls back to $ScriptDir if DeepViewer.exe is adjacent, and avoids wiping non-DeepViewer dirs
+    // Falls back to $ScriptDir if DeepViewer.exe is adjacent, avoids wiping non-DeepViewer dirs,
+    // normalizes bare drive letters, releases Win32 process CWD handle, and verifies removal
+    expect(ps1).toContain("if ($trimmed -match '^[A-Za-z]:$')");
     expect(ps1).toContain("Test-Path (Join-Path $ScriptDir 'DeepViewer.exe')");
     expect(ps1).toContain("Skipping directory removal: '$InstallDir' does not look like a DeepViewer installation");
     expect(ps1).toContain('Set-Location $env:TEMP');
+    expect(ps1).toContain('[System.IO.Directory]::SetCurrentDirectory($env:TEMP)');
+    expect(ps1).toContain("Could not fully remove install directory '$InstallDir'");
   });
 
   it('Windows README documents custom --dir installation and uninstall', () => {

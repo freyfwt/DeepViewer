@@ -15,7 +15,7 @@ import {
 
 export const settingsRoutes = new Hono();
 
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 
 settingsRoutes.get('/api/health', (c) => c.json({ ok: true, version: VERSION }));
 

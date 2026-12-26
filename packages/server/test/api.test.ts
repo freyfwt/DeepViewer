@@ -188,7 +188,7 @@ describe('health & settings', () => {
   it('GET /api/health', async () => {
     const { status, json } = await apiJson('GET', '/api/health');
     expect(status).toBe(200);
-    expect(json).toMatchObject({ ok: true, version: '0.1.0' });
+    expect(json).toMatchObject({ ok: true, version: '0.2.0' });
   });
 
   it('PUT /api/settings validates cache dir writability', async () => {

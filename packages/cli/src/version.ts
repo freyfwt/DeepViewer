@@ -24,6 +24,6 @@ export function resolveAppVersion(): string {
       // Try next candidate
     }
   }
-  cachedVersion = '0.1.0';
+  cachedVersion = '0.2.0';
   return cachedVersion;
 }

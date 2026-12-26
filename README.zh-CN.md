@@ -42,9 +42,12 @@ DeepViewer 把**“帮人读懂代码（私密、本地持久化）”**与**“
 
 ### Windows（`x64`）
 1. 下载 `deepviewer-v*-windows-x64.zip` 并右键「全部解压缩」（任意目录均可）。
-2. 双击运行 `install.bat`（或在解压目录的 PowerShell 中执行）：
+2. 双击运行 `install.bat`（默认安装至 `%LOCALAPPDATA%\Programs\DeepViewer`），或通过命令行指定自定义安装路径：
+   ```bat
+   install.bat --dir "D:\Apps\DeepViewer"
+   ```
    ```powershell
-   powershell -ExecutionPolicy Bypass -File .\install.ps1
+   powershell -ExecutionPolicy Bypass -File .\install.ps1 --dir "D:\Apps\DeepViewer"
    ```
 3. 双击 **桌面** 或 **开始菜单** 中的 **DeepViewer** 图标打开（原生 `WebView2` 独立窗口，无 cmd 黑框闪现，不依赖 Chrome/Edge）。
 

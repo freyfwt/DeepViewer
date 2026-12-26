@@ -42,9 +42,12 @@ Download the latest archive from **[GitHub Releases](https://github.com/freyfwt/
 
 ### Windows (`x64`)
 1. Download `deepviewer-v*-windows-x64.zip` and extract all files (to any folder).
-2. Double-click `install.bat` (or run in PowerShell inside the extracted folder):
+2. Double-click `install.bat` (installs to `%LOCALAPPDATA%\Programs\DeepViewer`), or specify a custom directory from Command Prompt / PowerShell:
+   ```bat
+   install.bat --dir "D:\Apps\DeepViewer"
+   ```
    ```powershell
-   powershell -ExecutionPolicy Bypass -File .\install.ps1
+   powershell -ExecutionPolicy Bypass -File .\install.ps1 --dir "D:\Apps\DeepViewer"
    ```
 3. Double-click **DeepViewer** on your **Desktop** or **Start Menu** (native `WebView2` window, no flashing console window, no Chrome/Edge required).
 

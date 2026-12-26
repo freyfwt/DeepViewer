@@ -1,8 +1,10 @@
 # DeepViewer
 
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](./LICENSE)
+
 **English** | [简体中文](./README.zh-CN.md)
 
-> **An open-source, local-first PR code comprehension and review workbench centered on custom Agent APIs and repository-wide cross-file context.**
+> **A source-available, local-first PR code comprehension and review workbench centered on custom Agent APIs and repository-wide cross-file context.**
 
 DeepViewer completely decouples **"helping you understand the code (private, persisted locally)"** from **"producing review comments (human-reviewed and curated before publishing)"**. Powered by a local Bare Repo + Detached Worktree managed cache, the AI Agent can look up callers across files, read full source files, and inspect `git blame` instead of guessing blindly from diffs alone. All review comments are unchecked by default, support per-comment editing and in-depth AI follow-up in a side drawer, and let you decide whether to summarize and publish an official Review to GitHub.
 
@@ -131,4 +133,4 @@ After opening DeepViewer, click **"Settings"** at the bottom of the left sidebar
 
 ## License
 
-See [LICENSE](./LICENSE).
+Licensed under the **MIT + No Capture License (`MITNC-1.1`)** (`LicenseRef-MITNC-1.1`, source-available). See [LICENSE](./LICENSE) for details.

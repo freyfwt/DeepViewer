@@ -1,8 +1,10 @@
 # DeepViewer
 
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](./LICENSE)
+
 [English](./README.md) | **简体中文**
 
-> **开源、本地优先、以自定义 Agent API 与全仓跨文件上下文为核心的 PR 代码理解与检视工作台。**
+> **源码可用（Source-Available）、本地优先、以自定义 Agent API 与全仓跨文件上下文为核心的 PR 代码理解与检视工作台。**
 
 DeepViewer 把**“帮人读懂代码（私密、本地持久化）”**与**“生成检视意见（人工审阅、筛选后再发）”**彻底解耦：通过本地 Bare Repo + Detached Worktree 托管缓存，让 AI Agent 能够跨文件查调用方、读完整源码、查 `git blame`，而不是只看 Diff 盲猜；所有检视意见默认全部不勾选，支持逐条编辑、右侧抽屉与 AI 深度追问核实，最终由你决定是否汇总并向 GitHub 提交正式 Review。
 
@@ -131,4 +133,4 @@ pnpm dev
 
 ## 许可协议
 
-详见 [LICENSE](./LICENSE)。
+本项目采用 **MIT + No Capture License（`MITNC-1.1`）**（`LicenseRef-MITNC-1.1`，Source-Available 协议），详见 [LICENSE](./LICENSE)。

@@ -231,10 +231,18 @@ async function probeCodexModelsViaAppServer(binaryPath: string): Promise<Detecte
       resolve(models);
     };
 
-    const child = spawnProcess(binaryPath, ['app-server', '--stdio'], {
-      stdio: ['pipe', 'pipe', 'ignore'],
-      env: { ...process.env, PATH: buildCliEnvPath(path.dirname(binaryPath)), NO_COLOR: '1' },
-    });
+    const startChild = () =>
+      spawnProcess(binaryPath, ['app-server', '--stdio'], {
+        stdio: ['pipe', 'pipe', 'ignore'],
+        env: { ...process.env, PATH: buildCliEnvPath(path.dirname(binaryPath)), NO_COLOR: '1' },
+      });
+    let child: ReturnType<typeof startChild>;
+    try {
+      child = startChild();
+    } catch {
+      resolve([]);
+      return;
+    }
 
     const timer = setTimeout(() => finish([]), 8_000);
     let buf = '';

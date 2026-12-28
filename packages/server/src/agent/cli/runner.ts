@@ -70,16 +70,30 @@ export async function runCliProcess(opts: CliRunOptions): Promise<CliRunResult> 
     let aborted = false;
 
     const exitCode = await new Promise<number | null>((resolve, reject) => {
-      const child = spawnProcess(invocation.binary, invocation.args, {
-        cwd: invocation.cwd,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        env: {
-          ...process.env,
-          PATH: buildCliEnvPath(path.dirname(invocation.binary)),
-          NO_COLOR: '1',
-          CI: '1',
-        },
-      });
+      const startChild = () =>
+        spawnProcess(invocation.binary, invocation.args, {
+          cwd: invocation.cwd,
+          stdio: ['pipe', 'pipe', 'pipe'],
+          env: {
+            ...process.env,
+            PATH: buildCliEnvPath(path.dirname(invocation.binary)),
+            NO_COLOR: '1',
+            CI: '1',
+          },
+        });
+      let child: ReturnType<typeof startChild>;
+      try {
+        child = startChild();
+      } catch (err) {
+        reject(
+          new AppError(
+            502,
+            'LLM_API_ERROR',
+            `Failed to launch ${engineLabel} CLI: ${(err as Error).message}`,
+          ),
+        );
+        return;
+      }
 
       let killGraceTimer: ReturnType<typeof setTimeout> | null = null;
       const terminateChild = () => {

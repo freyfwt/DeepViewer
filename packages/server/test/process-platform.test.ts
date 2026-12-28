@@ -279,12 +279,13 @@ describe('unified process execution primitives', () => {
       const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dv-win-bat-'));
       const trickyDir = path.join(tmpRoot, 'dir %TEMP% pct');
       fs.mkdirSync(trickyDir, { recursive: true });
-      const dumpJs = path.join(trickyDir, 'dump.js');
+      const dumpJs = path.join(tmpRoot, 'dump.js');
       const batPath = path.join(trickyDir, 'tool.bat');
+      const escapeBatchLiteral = (value: string) => value.replace(/%/g, '%%');
       fs.writeFileSync(dumpJs, 'process.stdout.write(JSON.stringify(process.argv.slice(2)));\n', 'utf8');
       fs.writeFileSync(
         batPath,
-        `@echo off\r\n"${process.execPath}" "${dumpJs}" %*\r\n`,
+        `@echo off\r\n"${escapeBatchLiteral(process.execPath)}" "${escapeBatchLiteral(dumpJs)}" %*\r\n`,
         'utf8',
       );
 

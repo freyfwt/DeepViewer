@@ -9,7 +9,21 @@ import type {
   CliParsedEvent,
 } from '../types.js';
 
-const LARGE_PROMPT_ARG_THRESHOLD = 90_000;
+// Windows CreateProcessW enforces a 32,767-char command-line limit; spill large prompts earlier on Win32.
+const LARGE_PROMPT_ARG_THRESHOLD = process.platform === 'win32' ? 16_000 : 90_000;
+
+// Session-only Antigravity CLI permissions: allow strictly read-only git/rg inspection commands
+// without shell chaining/redirections so headless print mode works on Windows builds where OS
+// sandboxing is unavailable (otherwise agy auto-denies run_command and aborts with empty output).
+const AGY_READONLY_SESSION_SETTINGS = {
+  permissions: {
+    allow: [
+      'command(regex:^git(\\s+(--no-pager|-C\\s+\\S+))*\\s+(status|diff|log|show|grep|blame|rev-parse|ls-files|ls-tree|merge-base|shortlog|cat-file)(\\s+([^;&><|`\\r\\n]|\\\\\\|)+)?$)',
+      'command(regex:^rg(\\s+([^;&><|`\\r\\n]|\\\\\\|)+)?$)',
+    ],
+    deny: ['command(regex:.*\\$\\(.*)'],
+  },
+};
 
 /** Antigravity model IDs like `gemini-4-neon-high` already embed their thinking level and conflict with `--effort`. */
 export function agyModelEncodesEffort(model: string | undefined): boolean {
@@ -58,11 +72,16 @@ export const antigravityCliDriver: CliDriver = {
   engine: 'antigravity',
 
   buildInvocation(opts: CliInvocationOptions): CliInvocation {
+    const settingsPath = path.join(opts.tempDir, 'agy-settings.json');
+    fs.writeFileSync(settingsPath, JSON.stringify(AGY_READONLY_SESSION_SETTINGS, null, 2), 'utf8');
+
     const args: string[] = [
       '--output-format',
       'stream-json',
       '--disable-slash-commands',
       '--sandbox',
+      '--settings',
+      settingsPath,
     ];
 
     const addDirs = new Set<string>([opts.cwd]);
@@ -177,6 +196,26 @@ export const antigravityCliDriver: CliDriver = {
       }
       if (typeof rec['response'] === 'string' && rec['response']) {
         state.finalText = rec['response'];
+      }
+      const deniedActions = Array.isArray(rec['denied_actions']) ? rec['denied_actions'] : [];
+      if (
+        !state.errorMessage &&
+        !state.finalText &&
+        state.structuredOutput === undefined &&
+        deniedActions.length > 0
+      ) {
+        const names = deniedActions
+          .map((item) => {
+            if (!item || typeof item !== 'object') return '';
+            const d = item as Record<string, unknown>;
+            return (
+              (typeof d['display_name'] === 'string' && d['display_name']) ||
+              (typeof d['action'] === 'string' && d['action']) ||
+              ''
+            );
+          })
+          .filter(Boolean);
+        state.errorMessage = `Antigravity CLI auto-denied headless tool permission(s): ${names.join(', ') || 'unknown'}`;
       }
       const usage = rec['usage'];
       if (usage && typeof usage === 'object' && !Array.isArray(usage)) {

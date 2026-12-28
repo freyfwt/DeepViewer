@@ -52,7 +52,7 @@ function buildCliReadOnlyPreamble(ctx?: Pick<PrContext, 'worktreeDir' | 'mergeBa
     '## Execution Environment Constraints (STRICT)',
     '- You are running inside an automated read-only code review workbench (DeepViewer).',
     '- NEVER create, edit, delete, stage, or commit any files in the repository.',
-    '- You may use your native read-only file reading, code search, and read-only git inspection tools to verify callers, types, and context as needed.',
+    '- Prefer your built-in read-only file reading and code search tools first; when running git via shell/command tools, execute a single simple read-only git command per call (no `;`, `&&`, pipes, or redirections).',
     ...(repoInfo ? [`- ${repoInfo}`] : []),
   ].join('\n');
 }

@@ -143,6 +143,15 @@ describe('antigravityCliDriver', () => {
       });
       expect(inv.args).toContain('--disable-slash-commands');
       expect(inv.args).toContain('--sandbox');
+      expect(inv.args).toContain('--settings');
+      const settingsIdx = inv.args.indexOf('--settings');
+      const settingsPath = inv.args[settingsIdx + 1]!;
+      expect(fs.existsSync(settingsPath)).toBe(true);
+      const settingsJson = JSON.parse(fs.readFileSync(settingsPath, 'utf8')) as {
+        permissions: { allow: string[]; deny: string[] };
+      };
+      expect(settingsJson.permissions.allow.some((r) => r.includes('git'))).toBe(true);
+      expect(settingsJson.permissions.deny.some((r) => r.includes('$'))).toBe(true);
       expect(inv.args).toContain('/repo/bare');
       expect(inv.args).toContain(tmp);
       // Model already encodes -high, so --effort must be omitted to avoid agy CLI conflict
@@ -208,6 +217,21 @@ describe('antigravityCliDriver', () => {
     expect(state.structuredOutput).toEqual({ pong: true });
     expect(state.inputTokens).toBe(500);
     expect(state.outputTokens).toBe(25);
+
+    const deniedState = emptyState();
+    antigravityCliDriver.parseLine(
+      JSON.stringify({
+        event: 'result',
+        result: {
+          status: 'SUCCESS',
+          response: '',
+          denied_actions: [{ action: 'command', display_name: 'Bash' }],
+        },
+      }),
+      deniedState,
+      { streamText: false, uiLang: 'en' },
+    );
+    expect(deniedState.errorMessage).toContain('Bash');
   });
 });
 

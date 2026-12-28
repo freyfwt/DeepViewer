@@ -233,6 +233,9 @@ export async function runCliProcess(opts: CliRunOptions): Promise<CliRunResult> 
         `${engineLabel} CLI exited with code ${exitCode ?? 'null'}${cleanedStderr ? `: ${cleanedStderr}` : ''}`,
       );
     }
+    if (!finalText && state.structuredOutput === undefined && cleanedStderr) {
+      throw new AppError(502, 'LLM_API_ERROR', `${engineLabel} CLI produced no output: ${cleanedStderr}`);
+    }
 
     return {
       text: finalText,

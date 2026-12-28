@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
 import { AppError } from '../errors.js';
+import { execProcess } from '../platform/process.js';
 
 export function expandHomeDir(input: string): string {
   const trimmed = input.trim();
@@ -17,20 +17,12 @@ export function getRecommendedCacheDir(): string {
   return path.join(os.homedir(), 'DeepViewerCache');
 }
 
-function execFileAsync(
+function runDialogCommand(
   cmd: string,
   args: string[],
   timeoutMs = 120_000,
 ): Promise<{ stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
-    execFile(cmd, args, { timeout: timeoutMs, encoding: 'utf8', windowsHide: true }, (err, stdout, stderr) => {
-      if (err) {
-        reject(Object.assign(err, { stdout, stderr }));
-        return;
-      }
-      resolve({ stdout, stderr });
-    });
-  });
+  return execProcess(cmd, args, { timeoutMs });
 }
 
 function escapeAppleScriptString(value: string): string {
@@ -56,7 +48,7 @@ export async function pickDirectoryDialog(initialDir?: string | null): Promise<s
     const escapedStart = escapeAppleScriptString(startDir);
     const script = `tell application (path to frontmost application as text) to POSIX path of (choose folder with prompt "Select DeepViewer managed Git cache directory" default location POSIX file "${escapedStart}")`;
     try {
-      const { stdout } = await execFileAsync('osascript', ['-e', script], 180_000);
+      const { stdout } = await runDialogCommand('osascript', ['-e', script], 180_000);
       const selected = stdout.trim().replace(/\/+$/, '');
       return selected || null;
     } catch (err) {
@@ -80,7 +72,7 @@ export async function pickDirectoryDialog(initialDir?: string | null): Promise<s
       'if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }',
     ].join('; ');
     try {
-      const { stdout } = await execFileAsync(
+      const { stdout } = await runDialogCommand(
         'powershell.exe',
         ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-Command', ps],
         180_000,
@@ -94,7 +86,7 @@ export async function pickDirectoryDialog(initialDir?: string | null): Promise<s
 
   if (platform === 'linux') {
     try {
-      const { stdout } = await execFileAsync(
+      const { stdout } = await runDialogCommand(
         'zenity',
         ['--file-selection', '--directory', '--title=Select DeepViewer managed Git cache directory', `--filename=${startDir}/`],
         180_000,
@@ -104,7 +96,7 @@ export async function pickDirectoryDialog(initialDir?: string | null): Promise<s
       const code = (err as { code?: number | string }).code;
       if (code === 1) return null; // Cancelled by user
       try {
-        const { stdout } = await execFileAsync('kdialog', ['--getexistingdirectory', startDir], 180_000);
+        const { stdout } = await runDialogCommand('kdialog', ['--getexistingdirectory', startDir], 180_000);
         return stdout.trim() || null;
       } catch {
         throw new AppError(500, 'INTERNAL_ERROR', 'Neither zenity nor kdialog was detected; please enter the directory path manually');
@@ -165,7 +157,7 @@ export async function elevateCreateDirectoryMac(rawDir: string): Promise<EnsureD
   const appleScript = `do shell script "${escapeAppleScriptString(shellCmd)}" with prompt "DeepViewer needs permission to create and write the managed cache directory: ${escapeAppleScriptString(dir)}" with administrator privileges`;
 
   try {
-    await execFileAsync('osascript', ['-e', appleScript], 120_000);
+    await runDialogCommand('osascript', ['-e', appleScript], 120_000);
   } catch (err) {
     const stderr = String((err as { stderr?: string }).stderr ?? '');
     if (stderr.includes('-128') || stderr.toLowerCase().includes('cancel')) {

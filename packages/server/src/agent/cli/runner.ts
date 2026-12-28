@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
 import { AppError } from '../../errors.js';
+import { spawnProcess } from '../../platform/process.js';
 import type { AgentInternalEvent } from '../types.js';
-import { buildCliEnvPath, cliCommand, stripAnsiAndControl } from './detect.js';
+import { buildCliEnvPath, stripAnsiAndControl } from './detect.js';
 import type { CliDriverState, CliRunOptions, CliRunResult } from './types.js';
 
 function formatElapsed(startedAt: number): string {
@@ -70,10 +70,8 @@ export async function runCliProcess(opts: CliRunOptions): Promise<CliRunResult> 
     let aborted = false;
 
     const exitCode = await new Promise<number | null>((resolve, reject) => {
-      const child = spawn(...cliCommand(invocation.binary, invocation.args), {
+      const child = spawnProcess(invocation.binary, invocation.args, {
         cwd: invocation.cwd,
-        shell: false,
-        windowsHide: true,
         stdio: ['pipe', 'pipe', 'pipe'],
         env: {
           ...process.env,

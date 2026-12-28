@@ -1,6 +1,6 @@
-import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execProcessSync, spawnDetachedGui, spawnProcess } from '@deepviewer/server';
 
 export interface OpenAppWindowOptions {
   preferAppWindow?: boolean;
@@ -48,7 +48,7 @@ export function detectChromiumPath(): string | null {
 
 function whichSync(name: string): boolean {
   try {
-    execFileSync('which', [name], { stdio: 'ignore' });
+    execProcessSync('which', [name], { stdio: 'ignore' });
     return true;
   } catch {
     return false;
@@ -66,10 +66,7 @@ export function openAppWindow(url: string, opts: OpenAppWindowOptions = {}): voi
 
   if (binPath) {
     try {
-      spawn(binPath, [`--app=${url}`, '--window-size=1440,960'], {
-        detached: true,
-        stdio: 'ignore',
-      }).unref();
+      spawnDetachedGui(binPath, [`--app=${url}`, '--window-size=1440,960']);
       return;
     } catch {
       // Launch failed; fall back to the default browser
@@ -79,11 +76,15 @@ export function openAppWindow(url: string, opts: OpenAppWindowOptions = {}): voi
   const platform = process.platform;
   try {
     if (platform === 'darwin') {
-      spawn('open', [url], { detached: true, stdio: 'ignore' }).unref();
+      spawnDetachedGui('open', [url]);
     } else if (platform === 'win32') {
-      spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+      spawnProcess('cmd.exe', ['/d', '/c', 'start', '', url], {
+        detached: true,
+        stdio: 'ignore',
+        resolveWindowsShim: false,
+      }).unref();
     } else {
-      spawn('xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
+      spawnDetachedGui('xdg-open', [url]);
     }
   } catch {
     console.warn(`Please open this URL manually in your browser: ${url}`);

@@ -1,6 +1,6 @@
-import { execFile } from 'node:child_process';
 import type { GithubAuthMode } from '@deepviewer/shared';
 import { getGithubPat } from '../db/repositories/settings.repo.js';
+import { execProcess } from '../platform/process.js';
 
 export interface ResolvedGithubAuth {
   token: string | null;
@@ -8,22 +8,14 @@ export interface ResolvedGithubAuth {
 }
 
 /** 本机是否安装了 gh CLI 且已登录（仅探测，不返回 token） */
-export function detectGhCliToken(timeoutMs = 5000): Promise<string | null> {
-  return new Promise((resolve) => {
-    execFile(
-      'gh',
-      ['auth', 'token'],
-      { timeout: timeoutMs, encoding: 'utf8', windowsHide: true },
-      (err, stdout) => {
-        if (err) {
-          resolve(null);
-          return;
-        }
-        const token = stdout.trim();
-        resolve(token ? token : null);
-      },
-    );
-  });
+export async function detectGhCliToken(timeoutMs = 5000): Promise<string | null> {
+  try {
+    const { stdout } = await execProcess('gh', ['auth', 'token'], { timeoutMs });
+    const token = stdout.trim();
+    return token ? token : null;
+  } catch {
+    return null;
+  }
 }
 
 /**

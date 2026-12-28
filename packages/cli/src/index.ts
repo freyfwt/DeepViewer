@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import net from 'node:net';
-import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { program } from 'commander';
-import { startServer } from '@deepviewer/server';
+import { spawnProcess, startServer } from '@deepviewer/server';
 import { openAppWindow } from './browser.js';
 import {
   clearRuntimeInfo,
@@ -64,11 +63,10 @@ async function launchDaemonAndOpen(opts: {
   const startedViaLaunchd = startMacLaunchdDaemon(process.execPath, args, logPath);
   if (!startedViaLaunchd) {
     const outFd = fs.openSync(logPath, 'a');
-    const child = spawn(process.execPath, args, {
+    const child = spawnProcess(process.execPath, args, {
       detached: true,
       stdio: ['ignore', outFd, outFd],
       env: process.env,
-      windowsHide: true,
     });
     child.unref();
     fs.closeSync(outFd);

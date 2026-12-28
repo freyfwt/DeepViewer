@@ -1,5 +1,5 @@
-import { execFileSync } from 'node:child_process';
 import { EnvHttpProxyAgent, setGlobalDispatcher } from 'undici';
+import { execProcessSync } from '../platform/process.js';
 
 let configured = false;
 
@@ -67,10 +67,10 @@ function convertWindowsProxyOverride(raw: string | undefined): string[] {
 function readWindowsSystemProxy(): ResolvedProxyConfig | null {
   if (process.platform !== 'win32') return null;
   try {
-    const out = execFileSync(
+    const out = execProcessSync(
       'reg.exe',
       ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'],
-      { encoding: 'utf8', timeout: 2000, windowsHide: true },
+      { timeoutMs: 2000 },
     );
     const enableMatch = out.match(/^\s*ProxyEnable\s+REG_DWORD\s+(0x[0-9a-f]+|\d+)/im);
     if (!enableMatch) return null;

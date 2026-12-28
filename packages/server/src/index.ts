@@ -12,6 +12,20 @@ import { configureProxyFromEnv } from './config/proxy.js';
 import { taskRegistry } from './services/task-registry.js';
 
 export { getAppDataDir, ensureAppDataDir };
+export {
+  execProcess,
+  execProcessSync,
+  resolveProcessCommand,
+  spawnDetachedGui,
+  spawnProcess,
+  type ExecProcessOptions,
+  type ExecProcessResult,
+  type ExecProcessSyncOptions,
+  type ResolveCommandOptions,
+  type ResolvedProcessCommand,
+  type SpawnDetachedGuiOptions,
+  type SpawnProcessOptions,
+} from './platform/process.js';
 
 export interface StartServerOptions {
   port?: number;

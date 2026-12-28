@@ -1,6 +1,6 @@
-import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execProcessSync, spawnDetachedGui, spawnProcess } from '@deepviewer/server';
 
 export interface OpenAppWindowOptions {
   preferAppWindow?: boolean;
@@ -48,10 +48,34 @@ export function detectChromiumPath(): string | null {
 
 function whichSync(name: string): boolean {
   try {
-    execFileSync('which', [name], { stdio: 'ignore' });
+    execProcessSync('which', [name], { stdio: 'ignore' });
     return true;
   } catch {
     return false;
+  }
+}
+
+function openDefaultBrowser(url: string): void {
+  const warnManual = () => {
+    console.warn(`Please open this URL manually in your browser: ${url}`);
+  };
+  const platform = process.platform;
+  try {
+    if (platform === 'darwin') {
+      spawnDetachedGui('open', [url], { onError: warnManual });
+    } else if (platform === 'win32') {
+      const child = spawnProcess('cmd.exe', ['/d', '/c', 'start', '', url], {
+        detached: true,
+        stdio: 'ignore',
+        resolveWindowsShim: false,
+      });
+      child.on('error', warnManual);
+      child.unref();
+    } else {
+      spawnDetachedGui('xdg-open', [url], { onError: warnManual });
+    }
+  } catch {
+    warnManual();
   }
 }
 
@@ -65,27 +89,22 @@ export function openAppWindow(url: string, opts: OpenAppWindowOptions = {}): voi
   const binPath = preferAppWindow ? detectChromiumPath() : null;
 
   if (binPath) {
+    let fellBack = false;
+    const fallbackOnce = () => {
+      if (fellBack) return;
+      fellBack = true;
+      openDefaultBrowser(url);
+    };
     try {
-      spawn(binPath, [`--app=${url}`, '--window-size=1440,960'], {
-        detached: true,
-        stdio: 'ignore',
-      }).unref();
+      spawnDetachedGui(binPath, [`--app=${url}`, '--window-size=1440,960'], {
+        onError: fallbackOnce,
+      });
       return;
     } catch {
-      // Launch failed; fall back to the default browser
+      fallbackOnce();
+      return;
     }
   }
 
-  const platform = process.platform;
-  try {
-    if (platform === 'darwin') {
-      spawn('open', [url], { detached: true, stdio: 'ignore' }).unref();
-    } else if (platform === 'win32') {
-      spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
-    } else {
-      spawn('xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
-    }
-  } catch {
-    console.warn(`Please open this URL manually in your browser: ${url}`);
-  }
+  openDefaultBrowser(url);
 }

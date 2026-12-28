@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawnProcess } from '../platform/process.js';
 
 export interface GitExecOptions {
   cwd?: string;
@@ -56,7 +56,7 @@ export function runCommand(
 ): Promise<GitExecResult> {
   const { cwd, signal, timeoutMs = 120_000, env } = opts;
   return new Promise<GitExecResult>((resolve, reject) => {
-    const child = spawn(cmd, args, {
+    const child = spawnProcess(cmd, args, {
       cwd,
       env: {
         ...process.env,
@@ -66,7 +66,6 @@ export function runCommand(
         ...env,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
     });
 
     let stdout = '';

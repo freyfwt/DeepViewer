@@ -1,11 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile, spawn } from 'node:child_process';
-import { promisify } from 'node:util';
 import type { CliAgentEngine, DetectedCliInfo, DetectedCliModel } from '@deepviewer/shared';
-
-const execFileAsync = promisify(execFile);
+import { execProcess, spawnProcess } from '../../platform/process.js';
 
 /** Build an augmented PATH so GUI-launched apps (.app) still find Homebrew / ~/.gemini/bin / ~/.local/bin */
 export function buildCliEnvPath(extraDir?: string): string {
@@ -91,15 +88,6 @@ function findBundledCodexFallback(): string | null {
   return null;
 }
 
-// Windows cannot spawn npm's .cmd shim directly. Keep arguments out of cmd.exe.
-export function cliCommand(binary: string, args: string[]): [string, string[]] {
-  if (process.platform === 'win32' && path.basename(binary).toLowerCase() === 'codex.cmd') {
-    const entry = path.join(path.dirname(binary), 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
-    if (isExecutableFile(entry)) return [process.execPath, [entry, ...args]];
-  }
-  return [binary, args];
-}
-
 export function resolveCliBinary(engine: CliAgentEngine, configuredPath?: string | null): string | null {
   if (configuredPath && configuredPath.trim()) {
     const expanded = configuredPath.trim().startsWith('~/')
@@ -157,9 +145,8 @@ export function parseAgyModelsOutput(raw: string): DetectedCliModel[] {
 
 async function probeVersion(binaryPath: string): Promise<string | null> {
   try {
-    const { stdout, stderr } = await execFileAsync(...cliCommand(binaryPath, ['--version']), {
-      timeout: 5_000,
-      windowsHide: true,
+    const { stdout, stderr } = await execProcess(binaryPath, ['--version'], {
+      timeoutMs: 5_000,
       env: { ...process.env, PATH: buildCliEnvPath(path.dirname(binaryPath)) },
     });
     const text = stripAnsiAndControl(stdout || stderr);
@@ -172,9 +159,8 @@ async function probeVersion(binaryPath: string): Promise<string | null> {
 
 async function probeAgyModels(binaryPath: string): Promise<DetectedCliModel[]> {
   try {
-    const { stdout } = await execFileAsync(...cliCommand(binaryPath, ['models']), {
-      timeout: 12_000,
-      windowsHide: true,
+    const { stdout } = await execProcess(binaryPath, ['models'], {
+      timeoutMs: 12_000,
       env: { ...process.env, PATH: buildCliEnvPath(path.dirname(binaryPath)) },
     });
     return parseAgyModelsOutput(stdout);
@@ -245,12 +231,18 @@ async function probeCodexModelsViaAppServer(binaryPath: string): Promise<Detecte
       resolve(models);
     };
 
-    const child = spawn(...cliCommand(binaryPath, ['app-server', '--stdio']), {
-      shell: false,
-      windowsHide: true,
-      stdio: ['pipe', 'pipe', 'ignore'],
-      env: { ...process.env, PATH: buildCliEnvPath(path.dirname(binaryPath)), NO_COLOR: '1' },
-    });
+    const startChild = () =>
+      spawnProcess(binaryPath, ['app-server', '--stdio'], {
+        stdio: ['pipe', 'pipe', 'ignore'],
+        env: { ...process.env, PATH: buildCliEnvPath(path.dirname(binaryPath)), NO_COLOR: '1' },
+      });
+    let child: ReturnType<typeof startChild>;
+    try {
+      child = startChild();
+    } catch {
+      resolve([]);
+      return;
+    }
 
     const timer = setTimeout(() => finish([]), 8_000);
     let buf = '';

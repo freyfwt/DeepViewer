@@ -1,8 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { ensureAppDataDir, getAppDataDir } from '@deepviewer/server';
+import { ensureAppDataDir, execProcessSync, getAppDataDir } from '@deepviewer/server';
 
 const MAC_LAUNCHD_LABEL = 'com.deepviewer.server';
 
@@ -19,9 +18,9 @@ function escapeXml(value: string): string {
 export function bootoutMacDaemon(): void {
   if (process.platform !== 'darwin' || typeof process.getuid !== 'function') return;
   try {
-    execFileSync('launchctl', ['bootout', `gui/${process.getuid()}/${MAC_LAUNCHD_LABEL}`], {
+    execProcessSync('launchctl', ['bootout', `gui/${process.getuid()}/${MAC_LAUNCHD_LABEL}`], {
       stdio: 'ignore',
-      timeout: 3000,
+      timeoutMs: 3000,
     });
   } catch {
     // Not registered or already exited; ignore
@@ -85,9 +84,9 @@ ${envXml}
 `;
     fs.writeFileSync(plistPath, plist, 'utf8');
     bootoutMacDaemon();
-    execFileSync('launchctl', ['bootstrap', `gui/${process.getuid()}`, plistPath], {
+    execProcessSync('launchctl', ['bootstrap', `gui/${process.getuid()}`, plistPath], {
       stdio: 'ignore',
-      timeout: 5000,
+      timeoutMs: 5000,
     });
     return true;
   } catch {

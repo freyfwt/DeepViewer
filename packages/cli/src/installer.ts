@@ -1,9 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { ensureAppDataDir } from '@deepviewer/server';
+import { ensureAppDataDir, execProcessSync } from '@deepviewer/server';
 import { resolveAppVersion } from './version.js';
 
 export interface InstallAppOptions {
@@ -124,10 +123,10 @@ fi
 function compileMacNativeBinary(swiftSrc: string, outBin: string): boolean {
   if (!fs.existsSync(swiftSrc)) return false;
   try {
-    execFileSync(
+    execProcessSync(
       'swiftc',
       ['-O', '-framework', 'Cocoa', '-framework', 'WebKit', swiftSrc, '-o', outBin],
-      { stdio: 'ignore', timeout: 60_000 },
+      { stdio: 'ignore', timeoutMs: 60_000 },
     );
     return fs.existsSync(outBin);
   } catch {
@@ -169,9 +168,9 @@ function installMacApp(opts: Required<Pick<InstallAppOptions, 'nodePath' | 'cliE
     // Ad-hoc sign and refresh Finder / LaunchServices icon cache
     if (isNative) {
       try {
-        execFileSync('codesign', ['--force', '--deep', '--sign', '-', appPath], {
+        execProcessSync('codesign', ['--force', '--deep', '--sign', '-', appPath], {
           stdio: 'ignore',
-          timeout: 10_000,
+          timeoutMs: 10_000,
         });
       } catch {
         // Non-critical step; ignore
@@ -180,10 +179,10 @@ function installMacApp(opts: Required<Pick<InstallAppOptions, 'nodePath' | 'cliE
     try {
       const now = new Date();
       fs.utimesSync(appPath, now, now);
-      execFileSync(
+      execProcessSync(
         '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister',
         ['-f', appPath],
-        { stdio: 'ignore', timeout: 5000 },
+        { stdio: 'ignore', timeoutMs: 5000 },
       );
     } catch {
       // Non-critical step; ignore failure
@@ -218,10 +217,9 @@ function createWindowsShortcut(shortcutPath: string, vbsPath: string, icoPath: s
     `$sc.Description = 'DeepViewer — AI PR Code Review Workbench'`,
     '$sc.Save()',
   ].join('; ');
-  execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script], {
+  execProcessSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script], {
     stdio: 'ignore',
-    timeout: 15_000,
-    windowsHide: true,
+    timeoutMs: 15_000,
   });
 }
 
@@ -312,7 +310,7 @@ function installLinuxApp(
 
   if (!opts.skipSystemHooks) {
     try {
-      execFileSync('update-desktop-database', [appsDir], { stdio: 'ignore', timeout: 5000 });
+      execProcessSync('update-desktop-database', [appsDir], { stdio: 'ignore', timeoutMs: 5000 });
     } catch {
       // ignore if tool absent
     }

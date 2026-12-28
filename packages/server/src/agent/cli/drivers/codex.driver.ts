@@ -65,7 +65,7 @@ export const codexCliDriver: CliDriver = {
       args.push('-m', opts.model.trim());
     }
     if (opts.reasoningEffort) {
-      args.push('--effort', opts.reasoningEffort);
+      args.push('-c', `model_reasoning_effort=${JSON.stringify(opts.reasoningEffort)}`);
     }
     if (opts.jsonSchema) {
       const schemaPath = path.join(opts.tempDir, 'output-schema.json');

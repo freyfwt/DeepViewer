@@ -91,6 +91,15 @@ function findBundledCodexFallback(): string | null {
   return null;
 }
 
+// Windows cannot spawn npm's .cmd shim directly. Keep arguments out of cmd.exe.
+export function cliCommand(binary: string, args: string[]): [string, string[]] {
+  if (process.platform === 'win32' && path.basename(binary).toLowerCase() === 'codex.cmd') {
+    const entry = path.join(path.dirname(binary), 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
+    if (isExecutableFile(entry)) return [process.execPath, [entry, ...args]];
+  }
+  return [binary, args];
+}
+
 export function resolveCliBinary(engine: CliAgentEngine, configuredPath?: string | null): string | null {
   if (configuredPath && configuredPath.trim()) {
     const expanded = configuredPath.trim().startsWith('~/')
@@ -148,8 +157,9 @@ export function parseAgyModelsOutput(raw: string): DetectedCliModel[] {
 
 async function probeVersion(binaryPath: string): Promise<string | null> {
   try {
-    const { stdout, stderr } = await execFileAsync(binaryPath, ['--version'], {
+    const { stdout, stderr } = await execFileAsync(...cliCommand(binaryPath, ['--version']), {
       timeout: 5_000,
+      windowsHide: true,
       env: { ...process.env, PATH: buildCliEnvPath(path.dirname(binaryPath)) },
     });
     const text = stripAnsiAndControl(stdout || stderr);
@@ -162,8 +172,9 @@ async function probeVersion(binaryPath: string): Promise<string | null> {
 
 async function probeAgyModels(binaryPath: string): Promise<DetectedCliModel[]> {
   try {
-    const { stdout } = await execFileAsync(binaryPath, ['models'], {
+    const { stdout } = await execFileAsync(...cliCommand(binaryPath, ['models']), {
       timeout: 12_000,
+      windowsHide: true,
       env: { ...process.env, PATH: buildCliEnvPath(path.dirname(binaryPath)) },
     });
     return parseAgyModelsOutput(stdout);
@@ -234,8 +245,9 @@ async function probeCodexModelsViaAppServer(binaryPath: string): Promise<Detecte
       resolve(models);
     };
 
-    const child = spawn(binaryPath, ['app-server', '--stdio'], {
+    const child = spawn(...cliCommand(binaryPath, ['app-server', '--stdio']), {
       shell: false,
+      windowsHide: true,
       stdio: ['pipe', 'pipe', 'ignore'],
       env: { ...process.env, PATH: buildCliEnvPath(path.dirname(binaryPath)), NO_COLOR: '1' },
     });
@@ -298,6 +310,13 @@ export async function detectSingleCli(
   return { engine, installed: true, binaryPath, version, models };
 }
 
+let inFlightDetect: Promise<DetectedCliInfo[]> | null = null;
+
 export async function detectInstalledClis(): Promise<DetectedCliInfo[]> {
-  return Promise.all([detectSingleCli('codex'), detectSingleCli('antigravity')]);
+  if (!inFlightDetect) {
+    inFlightDetect = Promise.all([detectSingleCli('codex'), detectSingleCli('antigravity')]).finally(() => {
+      inFlightDetect = null;
+    });
+  }
+  return inFlightDetect;
 }

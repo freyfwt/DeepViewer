@@ -85,8 +85,8 @@ describe('codexCliDriver', () => {
       expect(inv.args).toContain('--ephemeral');
       expect(inv.args).toContain('-m');
       expect(inv.args).toContain('gpt-5.3-codex');
-      expect(inv.args).toContain('--effort');
-      expect(inv.args).toContain('xhigh');
+      expect(inv.args).toContain('-c');
+      expect(inv.args).toContain('model_reasoning_effort="xhigh"');
       expect(inv.args[inv.args.length - 1]).toBe('-');
       expect(inv.stdinPrompt).toBe('Review this PR');
     } finally {
@@ -253,9 +253,17 @@ describe('runCliProcess and whole-PR single delegation', () => {
 
   it('delegates an entire multi-file PR in a single CLI invocation and validates anchors', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dv-wholepr-test-'));
-    const fakeBin = path.join(tmp, 'fake-codex');
+    const fakeBin = path.join(tmp, process.platform === 'win32' ? 'codex.cmd' : 'fake-codex');
+    const entry = process.platform === 'win32'
+      ? path.join(tmp, 'node_modules', '@openai', 'codex', 'bin', 'codex.js')
+      : fakeBin;
+    if (entry !== fakeBin) {
+      fs.writeFileSync(fakeBin, '@exit /b 1');
+      fs.mkdirSync(path.dirname(entry), { recursive: true });
+      fs.writeFileSync(path.join(path.dirname(entry), 'package.json'), '{"type":"module"}');
+    }
     fs.writeFileSync(
-      fakeBin,
+      entry,
       `#!${process.execPath}
 import fs from 'node:fs';
 const args = process.argv.slice(2);

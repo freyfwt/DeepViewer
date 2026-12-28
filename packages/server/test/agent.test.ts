@@ -13,7 +13,10 @@ fs.writeFileSync(
 );
 fs.writeFileSync(path.join(wtDir, 'src', 'helper.ts'), 'export function helper() { return "callme"; }\n');
 fs.writeFileSync(path.join(wtDir, 'logo.bin'), Buffer.from([0, 1, 2, 0, 3]));
-fs.symlinkSync('/etc', path.join(wtDir, 'etc-link'));
+const outsideDir = path.join(tmpRoot, 'outside');
+fs.mkdirSync(outsideDir);
+fs.writeFileSync(path.join(outsideDir, 'passwd'), 'fixture');
+fs.symlinkSync(outsideDir, path.join(wtDir, 'etc-link'), process.platform === 'win32' ? 'junction' : 'dir');
 
 function git(cwd: string, args: string[]): string {
   return execFileSync('git', args, {
@@ -106,7 +109,7 @@ describe('read-only tools', () => {
   it('search_code finds matches and falls back to git grep', async () => {
     const executor = tools.createToolExecutor(ctx);
     const out = await executor.execute('search_code', JSON.stringify({ query: 'callme' }), signal);
-    expect(out).toContain('src/helper.ts:1');
+    expect(out.split(path.sep).join('/')).toContain('src/helper.ts:1');
     const noMatch = await executor.execute('search_code', JSON.stringify({ query: 'zzz-definitely-not-there' }), signal);
     expect(noMatch).toContain('No matches');
   });
@@ -634,7 +637,7 @@ describe('harness optimizations (parallel tools, dedup, context preloader, fallb
     ).toBeNull();
 
     const tree = buildRepoTreeSummary(wtDir);
-    expect(tree).toContain('src/auth.ts');
+    expect(tree.split(path.sep).join('/')).toContain('src/auth.ts');
     expect(tree).not.toContain('.git');
 
     const sorted = sortFilesByReadingOrder(
